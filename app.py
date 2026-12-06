@@ -8,7 +8,11 @@ from postgrest.exceptions import APIError
 from pydantic import ValidationError
 
 from backgrounder.chat_store import ConversationStore, make_conversation_title
-from backgrounder.citations import evidence_for_claim, source_numbers_for_claims
+from backgrounder.citations import (
+    cited_source_numbers,
+    evidence_for_claim,
+    source_numbers_for_claims,
+)
 from backgrounder.config import get_settings
 from backgrounder.documents import build_docx
 from backgrounder.llm import LLMConfigurationError
@@ -106,16 +110,16 @@ def format_run_for_chat(run: ResearchRun) -> str:
     ]
     uncovered = [item for item in run.question_coverage if item.status != "covered"]
     if uncovered:
-        parts.append("**Coverage warning: important assignment questions remain incomplete.**")
-        parts.append("## Unanswered or partially answered assignment questions")
-        parts.extend(f"- **{item.status}** — {item.question} {item.note}" for item in uncovered)
+        parts.append(
+            "**Coverage warning: this draft leaves assignment questions incomplete. "
+            "See Research review before relying on it.**"
+        )
     parts.append("## Executive summary")
 
     def add_text(text: str, claim_ids: list[UUID]) -> None:
-        parts.append(text)
         numbers = source_numbers_for_claims(claim_ids, run.claims, run.sources)
-        if numbers:
-            parts.append("Sources: " + ", ".join(f"[{number}]" for number in numbers))
+        citation = " " + ", ".join(f"[{number}]" for number in numbers) if numbers else ""
+        parts.append(text + citation)
 
     if document.summary_paragraphs:
         for paragraph in document.summary_paragraphs:
@@ -129,44 +133,16 @@ def format_run_for_chat(run: ResearchRun) -> str:
                 add_text(paragraph.text, paragraph.claim_ids)
         else:
             add_text(section.body, section.claim_ids)
-    if document.limitations:
-        parts.append("## Research limitations")
-        parts.extend(f"- {item}" for item in document.limitations)
-    if run.question_coverage:
-        parts.append("## Assignment coverage (model assessment)")
+    cited_numbers = cited_source_numbers(document, run.claims, run.sources)
+    if cited_numbers:
+        parts.append("## Source register")
         parts.extend(
-            f"- **{item.status}** — {item.question} {item.note}" for item in run.question_coverage
-        )
-    if run.research_gaps:
-        parts.append("## Unanswered questions")
-        parts.extend(f"- {item}" for item in run.research_gaps)
-    if run.potential_conflicts:
-        parts.append("## Potential conflicts to investigate")
-        for conflict in run.potential_conflicts:
-            numbers = source_numbers_for_claims(conflict.claim_ids, run.claims, run.sources)
-            parts.append(
-                f"- {conflict.description} Sources: "
-                f"{', '.join(f'[{number}]' for number in numbers)}. "
-                f"Follow-up: {conflict.follow_up}"
-            )
-    if run.corroboration_suggestions:
-        parts.append("## Possible corroboration to verify")
-        parts.append("These are model suggestions, not proof of independent reporting.")
-        for item in run.corroboration_suggestions:
-            numbers = source_numbers_for_claims(item.claim_ids, run.claims, run.sources)
-            parts.append(
-                f"- {item.note} Sources: {', '.join(f'[{number}]' for number in numbers)}."
-            )
-    if run.review_notes:
-        parts.append("## Checks for the editor")
-        parts.extend(f"- {item}" for item in run.review_notes)
-    if run.sources:
-        parts.append("## Retrieved sources")
-        parts.extend(
-            f"{index}. [{source.result.title}]"
+            f"[{index}] [{source.result.title}]"
             f"({source.result.canonical_url or source.result.url}) — "
-            f"{source.result.publisher or 'Publisher unavailable'}"
+            f"{source.result.publisher or 'Publisher unavailable'}; "
+            f"source type: {source.source_type.replace('_', ' ')}"
             for index, source in enumerate(run.sources, start=1)
+            if index in cited_numbers
         )
     return "\n\n".join(parts)
 
@@ -190,9 +166,67 @@ def prompt_text(
 
 
 def render_research_review(run: ResearchRun) -> None:
+    with st.expander("Editorial QA (not part of the backgrounder)"):
+        st.caption(
+            "Internal model assessments for an editor. They do not establish factual accuracy "
+            "and are intentionally excluded from the downloadable backgrounder."
+        )
+        if run.backgrounder and run.backgrounder.limitations:
+            st.markdown("**Draft limitations**")
+            for item in run.backgrounder.limitations:
+                st.write(f"- {item}")
+        if run.question_coverage:
+            st.markdown("**Assignment coverage**")
+            for item in run.question_coverage:
+                st.write(f"- **{item.status}** — {item.question} {item.note}")
+        screened_out = [source for source in run.sources if source.authority_status != "eligible"]
+        if screened_out:
+            st.markdown("**Excluded or unassessed sources**")
+            for source in screened_out:
+                st.write(
+                    f"- {source.result.title} — {source.authority_status}: "
+                    f"{source.authority_reason or 'No source-screening assessment was saved.'}"
+                )
+        for heading, items in (
+            ("Editorial issues", run.review_issues),
+            ("Unanswered questions", run.research_gaps),
+            ("Checks for the editor", run.review_notes),
+            ("Search and retrieval warnings", run.research_warnings),
+        ):
+            if items:
+                st.markdown(f"**{heading}**")
+                for item in items:
+                    st.write(f"- {item}")
+        if run.potential_conflicts:
+            st.markdown("**Potential conflicts to investigate**")
+            for conflict in run.potential_conflicts:
+                numbers = source_numbers_for_claims(conflict.claim_ids, run.claims, run.sources)
+                st.write(
+                    f"- {conflict.description} Sources: "
+                    f"{', '.join(f'[{number}]' for number in numbers)}. "
+                    f"Follow-up: {conflict.follow_up}"
+                )
+        if run.corroboration_suggestions:
+            st.markdown("**Possible corroboration to verify**")
+            st.caption("Model suggestions, not proof of independent reporting.")
+            for item in run.corroboration_suggestions:
+                numbers = source_numbers_for_claims(item.claim_ids, run.claims, run.sources)
+                st.write(
+                    f"- {item.note} Sources: {', '.join(f'[{number}]' for number in numbers)}."
+                )
+
     with st.expander(f"Research plan ({len(run.plan.research_questions)} questions)"):
-        for question in run.plan.research_questions:
-            st.write(f"- {question}")
+        if run.research_steps:
+            for step in run.research_steps:
+                if step.kind == "follow_up":
+                    label = f"Follow-up: {step.question}" if step.question else "Follow-up search"
+                else:
+                    label = step.question or "Additional planned search"
+                st.write(f"- {label} — {step.result_count} result(s)")
+                st.caption(f"Search: {step.query}")
+        else:
+            for question in run.plan.research_questions:
+                st.write(f"- {question}")
 
     if run.unavailable_sources:
         with st.expander(f"Unavailable sources ({len(run.unavailable_sources)})"):
@@ -205,11 +239,18 @@ def render_research_review(run: ResearchRun) -> None:
                 f"**[{index}] [{source.result.title}]"
                 f"({source.result.canonical_url or source.result.url})**  \n"
                 f"{source.result.publisher or 'Publisher unavailable'} · "
+                f"{source.source_type.replace('_', ' ')} · "
                 f"{source.result.provider} · Retrieved "
                 f"{source.result.retrieved_at.date().isoformat()}"
             )
             if source.retrieval_error:
                 st.warning(source.retrieval_error)
+            if source.source_type_note:
+                st.caption(f"Source provenance assessment: {source.source_type_note}")
+            if source.authority_reason:
+                st.caption(
+                    f"Source screening ({source.authority_status}): {source.authority_reason}"
+                )
             for passage in source.passages[:8]:
                 st.caption(passage.text)
 
@@ -219,6 +260,12 @@ def render_research_review(run: ResearchRun) -> None:
             st.markdown(f"**{claim.verification_status} · {claim.claim_type}** — {claim.statement}")
             if claim.attribution:
                 st.caption(f"Attribution: {claim.attribution}")
+            if claim.assignment_question:
+                st.caption(f"Answers: {claim.assignment_question}")
+            if claim.event_date_or_period:
+                st.caption(f"Event date or period: {claim.event_date_or_period}")
+            if claim.geographic_scope:
+                st.caption(f"Geographic scope: {claim.geographic_scope}")
             if claim.verification_note:
                 st.caption(claim.verification_note)
             for number, source, passages in evidence_for_claim(claim, run.sources):
@@ -636,13 +683,11 @@ elif (
     run = st.session_state.get("research_run")
 if run is not None:
     st.divider()
-    cited_ids = (
-        run.backgrounder.executive_summary_claim_ids
-        + [claim_id for section in run.backgrounder.sections for claim_id in section.claim_ids]
+    cited_count = (
+        len(cited_source_numbers(run.backgrounder, run.claims, run.sources))
         if run.backgrounder
-        else []
+        else 0
     )
-    cited_count = len(source_numbers_for_claims(cited_ids, run.claims, run.sources))
     st.caption(
         f"{len(run.sources)} retrieved sources · {cited_count} cited sources · "
         f"{len(run.claims)} assessed claims"

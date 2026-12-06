@@ -34,7 +34,7 @@ def test_retriever_does_not_fetch_disallowed_source(monkeypatch) -> None:
     assert source.retrieval_error == "Retrieval disallowed by the website's robots.txt policy."
 
 
-def test_http_rejection_reports_status_and_host_without_query(monkeypatch, caplog):
+def test_http_rejection_reports_status_and_host_only_in_debug_logs(monkeypatch, caplog):
     retriever = SourceRetriever(Settings(_env_file=None))
     monkeypatch.setattr(retriever, "_allowed_by_robots", lambda _url: True)
     monkeypatch.setattr(
@@ -50,12 +50,15 @@ def test_http_rejection_reports_status_and_host_without_query(monkeypatch, caplo
     with caplog.at_level(logging.INFO, logger="backgrounder.retrieval"):
         source = retriever.retrieve(result)
     assert source.retrieval_error == "Source returned HTTP 403."
+    assert "Source retrieval rejected" not in caplog.text
+    with caplog.at_level(logging.DEBUG, logger="backgrounder.retrieval"):
+        source = retriever.retrieve(result)
     assert "example.com" in caplog.text
     assert "HTTP 403" in caplog.text
     assert "private-value" not in caplog.text
 
 
-def test_unavailable_robots_policy_reports_http_status(monkeypatch):
+def test_unavailable_robots_policy_reports_http_status_without_info_log(monkeypatch, caplog):
     retriever = SourceRetriever(Settings(_env_file=None))
     monkeypatch.setattr(
         "backgrounder.retrieval.httpx.get",
@@ -64,8 +67,11 @@ def test_unavailable_robots_policy_reports_http_status(monkeypatch):
     result = SearchResult(
         title="Example", url="https://example.com/report", provider="test", query="example"
     )
-    source = retriever.retrieve(result)
+    with caplog.at_level(logging.INFO, logger="backgrounder.retrieval"):
+        source = retriever.retrieve(result)
     assert source.retrieval_error == "Could not verify robots.txt access policy: HTTP 403."
+    assert "Source retrieval stopped" not in caplog.text
+    assert "example.com" not in caplog.text
 
 
 @pytest.mark.parametrize(

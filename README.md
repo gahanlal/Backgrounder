@@ -44,8 +44,46 @@ Choose an editorial backgrounder for detailed reporting context, a media-kit bac
 a concise press-kit overview, a fact sheet for quick reference, or a timeline for chronological
 events. If the assignment is unclear, the app may ask a question before starting research.
 
-If a draft cannot be completed, the app may save an incomplete research packet instead.
-This packet is not an approved backgrounder.
+The workflow searches each planned question in order, records its query and result count, and
+continues after an empty result. It checks coverage against numbered, supported, source-linked
+body paragraphs. It performs up to two targeted coverage-repair passes by default.
+If assignment questions remain partial or unanswered, it saves an incomplete research packet
+instead of offering a completed backgrounder or Word download. Defaults allow up to 20 initial
+queries and 20 eligible sources, with bounded replacement attempts and follow-up searches.
+Sequential searches and the larger budgets can take longer and use more provider requests.
+
+### Source selection
+
+The default priority list includes Reuters, AP, BBC, Financial Times, The Wall Street Journal,
+The Hindu, The Indian Express, Business Standard, Mint, Nature, the UN, WHO, World Bank, IMF
+and OECD. Selected government and academic domain suffixes and possible subject-owned official
+sites are also prioritized. Other publishers must be explicitly approved through the
+`TRUSTED_SOURCE_DOMAINS` setting, a JSON list of hostnames, for example
+`["publisher.example"]`. Common blog and user-publishing platforms are excluded even if listed.
+Domain matches use hostname boundaries.
+
+Each retrieved page is also screened for relevance, identifiable authority and the kind of
+evidence it provides; rejected or unassessed pages cannot supply claims. A relevant official
+statement is an attributed account, not independent confirmation. A domain or model assessment
+does not guarantee accuracy, independence or trustworthy content. The workflow does not use a
+source-count vote to establish truth; material disputes and missing perspectives still need
+editorial investigation. Exclusions and their reasons appear in **Editorial QA**. Older saved
+runs can contain unassessed sources and must be reviewed manually.
+
+The policy draws on the [SPJ Code of Ethics](https://spjethics.org/code/), the Online News
+Association's [source reliability guidance](https://ethics.journalists.org/topics/sources-reliability-and-attribution/),
+and published standards from [Reuters](https://reutersagency.com/about/standards-values/),
+[AP](https://www.ap.org/about/news-values-and-principles/news-values-introduction/),
+[BBC](https://downloads.bbc.co.uk/guidelines/editorialguidelines/pdfs/Section_03_Accuracy.pdf),
+[FT](https://aboutus.ft.com/company/our-standards),
+[The Wall Street Journal](https://newsliteracy.wsj.com/standards-and-ethics/),
+[The Hindu](https://www.thehindu.com/news/national/living-our-values-code-of-editorial-values/article59990156.ece),
+[The Indian Express](https://indianexpress.com/article/india/code-of-ethics-for-digital-news-websites-6758543/),
+[Business Standard](https://www.business-standard.com/code-of-conduct),
+[Mint](https://www.livemint.com/mint-code) and
+[Nature](https://www.nature.com/nature/editorial-policies/peer-review). These are selection
+signals, not article endorsements. Indian academic and research suffixes follow the
+[ERNET registry](https://www.registry.ernet.in/).
 
 ## Agent workflow architecture
 
@@ -61,9 +99,9 @@ flowchart TD
     Clarify -->|Ready to research| Spec["Understand assignment and build research plan"]
 
     subgraph Research["LangGraph research workflow"]
-        Spec --> Search["Search by research question<br/>OpenAI web search, then provider fallbacks"]
+        Spec --> Search["Search every planned question in sequence<br/>OpenAI web search, then provider fallbacks"]
         Search --> Retrieve["Retrieve and extract source passages<br/>respect robots.txt"]
-        Retrieve --> Claims["Extract claims and assess support against passages"]
+        Retrieve --> Claims["Screen source authority; extract timed and scoped claims"]
         Claims --> Gaps["Identify gaps and run targeted follow-up searches"]
         Gaps --> Reassess["Reassess remaining gaps"]
         Reassess --> Compare["Screen conflicts and suggest possible corroboration"]
@@ -72,7 +110,7 @@ flowchart TD
         Draft --> Review["Editorial review"]
         Review -->|Revise, within limits| Draft
         Review -->|Pass| Coverage["Assess assignment coverage"]
-        Coverage -->|Research missing answers, within limits| Gaps
+        Coverage -->|Up to two targeted repair passes| Gaps
     end
 
     Coverage -->|Finished| Result["Source-linked draft, limitations and editor checks"]
@@ -90,10 +128,16 @@ flowchart TD
 ```
 
 Retrieved passages and claim links support the draft and review stages; chat memory provides
-context but is not evidence. Search and retrieval are bounded, and inaccessible sources or
-remaining gaps can limit the result. Corroboration suggestions and prose checks are model
-assessments, not proof that reporting is independent or facts are correct. A human editor must
-verify the output.
+context but is not evidence. Search and retrieval are bounded, and inaccessible sources can
+still prevent coverage. Coverage assessments are cross-checked against claim links, but the
+model can still misclassify whether a paragraph answers a question. Corroboration suggestions and
+prose checks are model assessments, not proof that reporting is independent or facts are correct.
+A human editor must verify the output.
+
+Expected source rejections such as robots `403` responses are recorded in the research review
+and omitted from normal logs. The downloadable/chat deliverable contains the narrative and
+source register containing only cited sources; model limitations, coverage gaps, conflicts and
+editor checks remain in the separate **Editorial QA** panel.
 
 ## Evaluating output
 

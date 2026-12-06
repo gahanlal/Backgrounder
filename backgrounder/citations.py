@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from backgrounder.models import Claim, Passage, SourceDocument
+from backgrounder.models import Backgrounder, Claim, Passage, SourceDocument
 
 
 def evidence_for_claim(
@@ -42,3 +42,25 @@ def source_numbers_for_claims(
             raise ValueError(f"Unknown claim ID: {claim_id}")
         numbers.update(number for number, _, _ in evidence_for_claim(claim, sources))
     return sorted(numbers)
+
+
+def cited_source_numbers(
+    backgrounder: Backgrounder, claims: list[Claim], sources: list[SourceDocument]
+) -> list[int]:
+    claim_ids = (
+        [
+            claim_id
+            for paragraph in backgrounder.summary_paragraphs
+            for claim_id in paragraph.claim_ids
+        ]
+        if backgrounder.summary_paragraphs
+        else list(backgrounder.executive_summary_claim_ids)
+    )
+    for section in backgrounder.sections:
+        if section.paragraphs:
+            claim_ids.extend(
+                claim_id for paragraph in section.paragraphs for claim_id in paragraph.claim_ids
+            )
+        else:
+            claim_ids.extend(section.claim_ids)
+    return source_numbers_for_claims(claim_ids, claims, sources)

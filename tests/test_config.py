@@ -1,7 +1,17 @@
+import pytest
 from streamlit.runtime.secrets import Secrets
 from streamlit.runtime.secrets import config as streamlit_config
 
 from backgrounder import config
+
+
+def test_trusted_source_domains_read_json_hostnames_and_reject_urls(monkeypatch):
+    monkeypatch.setenv("TRUSTED_SOURCE_DOMAINS", '["NEWS.EXAMPLE"]')
+    assert config.Settings(_env_file=None).trusted_source_domains == ["news.example"]
+
+    monkeypatch.setenv("TRUSTED_SOURCE_DOMAINS", '["https://news.example/story"]')
+    with pytest.raises(ValueError, match="hostnames without schemes or paths"):
+        config.Settings(_env_file=None)
 
 
 def test_streamlit_root_secrets_are_loaded_before_settings(monkeypatch, tmp_path):

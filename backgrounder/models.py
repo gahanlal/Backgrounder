@@ -68,10 +68,23 @@ class ResearchSpecification(StrictModel):
     assumptions: list[str] = Field(default_factory=list)
 
 
+class QuestionSearchQuery(StrictModel):
+    question_number: int = Field(ge=1)
+    query: str = Field(min_length=1)
+
+
 class ResearchPlan(StrictModel):
     research_questions: list[str] = Field(min_length=1, max_length=20)
-    search_queries: list[str] = Field(min_length=1, max_length=30)
+    search_queries: list[str] = Field(default_factory=list, max_length=30)
+    question_queries: list[QuestionSearchQuery] = Field(default_factory=list, max_length=20)
     primary_source_priorities: list[str] = Field(default_factory=list)
+
+
+class ResearchStep(StrictModel):
+    kind: Literal["question", "additional", "follow_up"] = "question"
+    question: str
+    query: str
+    result_count: int = Field(ge=0)
 
 
 class SearchResult(StrictModel):
@@ -105,6 +118,12 @@ class SourceDocument(StrictModel):
     content_hash: str | None = None
     passages: list[Passage] = Field(default_factory=list)
     retrieval_error: str | None = None
+    source_type: Literal[
+        "primary", "official", "independent_reporting", "analysis", "secondary", "unknown"
+    ] = "unknown"
+    source_type_note: str = ""
+    authority_status: Literal["eligible", "excluded", "unassessed"] = "unassessed"
+    authority_reason: str = ""
 
 
 class RetrievalIssue(StrictModel):
@@ -124,6 +143,9 @@ class Claim(StrictModel):
         "fact", "official_statement", "allegation", "opinion", "analysis", "disputed"
     ]
     attribution: str | None = None
+    assignment_question: str = ""
+    event_date_or_period: str | None = None
+    geographic_scope: str | None = None
     evidence_passage_ids: list[UUID] = Field(default_factory=list)
     evidence_quotes: list[EvidenceQuote] = Field(default_factory=list)
     verification_status: Literal[
@@ -152,6 +174,7 @@ class QuestionCoverage(StrictModel):
     question: str
     status: Literal["covered", "partial", "missing"]
     note: str
+    paragraph_numbers: list[int] = Field(default_factory=list)
 
 
 class BackgrounderSection(StrictModel):
@@ -175,6 +198,7 @@ class Backgrounder(StrictModel):
 class ResearchRun(StrictModel):
     specification: ResearchSpecification
     plan: ResearchPlan
+    research_steps: list[ResearchStep] = Field(default_factory=list)
     search_results: list[SearchResult] = Field(default_factory=list)
     sources: list[SourceDocument] = Field(default_factory=list)
     claims: list[Claim] = Field(default_factory=list)

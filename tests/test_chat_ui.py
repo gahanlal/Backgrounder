@@ -17,6 +17,7 @@ from backgrounder.models import (
     ResearchPlan,
     ResearchRun,
     ResearchSpecification,
+    ResearchStep,
     RetrievalIssue,
     SearchResult,
     SourceDocument,
@@ -145,7 +146,8 @@ def test_followup_receives_only_active_chat_memory(monkeypatch):
     assert app.radio[0].value == BackgrounderFormat.TIMELINE
     result = next(item.value for item in app.markdown if "Coverage warning:" in item.value)
     assert result.index("Coverage warning:") < result.index("## Executive summary")
-    assert "What changed? Details missing." in result
+    assert "What changed? Details missing." not in result
+    assert any(item.label == "Editorial QA (not part of the backgrounder)" for item in app.expander)
 
 
 def test_deleting_chat_requires_confirmation_and_preserves_others(monkeypatch):
@@ -226,11 +228,24 @@ def test_saved_research_is_reopened_with_paragraph_evidence(monkeypatch):
         ),
     )
     old_snapshot = run.model_dump(
-        mode="json", exclude={"unavailable_sources", "corroboration_suggestions"}
+        mode="json", exclude={"unavailable_sources", "corroboration_suggestions", "research_steps"}
     )
+    old_snapshot["sources"][0].pop("source_type")
+    old_snapshot["sources"][0].pop("source_type_note")
+    old_snapshot["sources"][0].pop("authority_status")
+    old_snapshot["sources"][0].pop("authority_reason")
+    old_snapshot["plan"].pop("question_queries")
+    old_snapshot["claims"][0].pop("assignment_question")
+    old_snapshot["claims"][0].pop("event_date_or_period")
+    old_snapshot["claims"][0].pop("geographic_scope")
     restored = ResearchRun.model_validate(old_snapshot)
     assert restored.unavailable_sources == []
     assert restored.corroboration_suggestions == []
+    assert restored.sources[0].source_type == "unknown"
+    assert restored.sources[0].authority_status == "unassessed"
+    assert restored.research_steps == []
+    assert restored.plan.question_queries == []
+    assert restored.claims[0].assignment_question == ""
     store.add_message(
         chat.id,
         "assistant",
@@ -255,6 +270,93 @@ def test_saved_research_is_reopened_with_paragraph_evidence(monkeypatch):
     next(button for button in app.button if button.label == "Research").click().run()
     assert not app.exception
     assert any(box.label == "Research history" for box in app.selectbox)
+
+
+def test_chat_register_and_review_show_citations_screening_and_plan_steps(monkeypatch):
+    monkeypatch.setattr("backgrounder.config.get_settings", lambda: Settings(_env_file=None))
+    state = {}
+    store = ConversationStore(Settings(_env_file=None), state)
+    chat = store.create_conversation("Research")
+    store.update_memory(chat.id, "Example scope", active_subject="Example")
+    excluded_id, cited_id = uuid4(), uuid4()
+    excluded = SourceDocument(
+        id=excluded_id,
+        result=SearchResult(
+            title="Unlisted source",
+            url="https://random.example/story",
+            provider="test",
+            query="example",
+        ),
+        authority_status="excluded",
+        authority_reason="Publisher is not in the source policy.",
+    )
+    passage = Passage(source_id=cited_id, text="Evidence.", content_hash="cited")
+    cited = SourceDocument(
+        id=cited_id,
+        result=SearchResult(
+            title="Cited report",
+            url="https://www.reuters.com/report",
+            provider="test",
+            query="example",
+        ),
+        passages=[passage],
+        authority_status="eligible",
+        authority_reason="Relevant accountable reporting.",
+    )
+    claim = Claim(
+        statement="Evidence.",
+        claim_type="fact",
+        evidence_passage_ids=[passage.id],
+        verification_status="supported",
+    )
+    paragraph = EvidenceParagraph(text="Evidence.", claim_ids=[claim.id])
+    run = ResearchRun(
+        specification=ResearchSpecification(
+            subject="Example",
+            subject_category="event",
+            entity_identity="Example",
+            objectives=["Context"],
+            research_domains=["History"],
+        ),
+        plan=ResearchPlan(research_questions=["What happened?"]),
+        research_steps=[
+            ResearchStep(question="What happened?", query="example history", result_count=0)
+        ],
+        sources=[excluded, cited],
+        claims=[claim],
+        backgrounder=Backgrounder(
+            title="Research",
+            subject="Example",
+            research_cutoff=date(2026, 1, 1),
+            executive_summary=paragraph.text,
+            executive_summary_claim_ids=[claim.id],
+            summary_paragraphs=[paragraph],
+            sections=[
+                BackgrounderSection(
+                    heading="Details",
+                    body=paragraph.text,
+                    claim_ids=[claim.id],
+                    paragraphs=[paragraph],
+                )
+            ],
+        ),
+    )
+    monkeypatch.setattr("backgrounder.workflow.run_research", lambda **kwargs: run)
+    monkeypatch.setattr("backgrounder.workflow.clarification_question", lambda **kwargs: None)
+    app = AppTest.from_file(APP_PATH, default_timeout=30)
+    app.session_state["_editorial_chats"] = state["_editorial_chats"]
+    app.session_state["active_conversation_id"] = str(chat.id)
+    app.run()
+    app.chat_input[0].set_value("Explain").run()
+
+    assert not app.exception
+    content = store.list_messages(chat.id)[-1].content
+    assert "[2] [Cited report]" in content
+    assert "[1] [Unlisted source]" not in content
+    rendered = "\n".join(item.value for item in app.markdown)
+    assert "Publisher is not in the source policy." in rendered
+    assert "What happened? — 0 result(s)" in rendered
+    assert "example history" in "\n".join(item.value for item in app.caption)
 
 
 def test_invalid_saved_research_shows_error(monkeypatch):

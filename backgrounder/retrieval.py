@@ -170,7 +170,7 @@ class SourceRetriever:
                 message = "Could not verify robots.txt access policy: DNS resolution failed."
             else:
                 message = "Could not verify robots.txt access policy: network or TLS error."
-            logger.info(
+            logger.debug(
                 "Source retrieval stopped for %s: %s", urlparse(str(result.url)).hostname, message
             )
             return SourceDocument(id=result.id, result=result, retrieval_error=message)
@@ -193,7 +193,7 @@ class SourceRetriever:
             retrieved_url = str(response.url)
         except httpx.HTTPStatusError as http_error:
             message = f"Source returned HTTP {http_error.response.status_code}."
-            logger.info(
+            logger.debug(
                 "Source retrieval rejected by %s: HTTP %s",
                 urlparse(str(result.url)).hostname,
                 http_error.response.status_code,
@@ -204,7 +204,7 @@ class SourceRetriever:
                 html, retrieved_url = self._retrieve_with_browser(str(result.url))
             except PlaywrightError:
                 message = "Source retrieval or extraction failed."
-                logger.info(
+                logger.debug(
                     "Source retrieval failed for %s: network or browser error",
                     urlparse(str(result.url)).hostname,
                 )
