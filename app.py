@@ -398,18 +398,25 @@ last_format = next(
     ),
     BackgrounderFormat.EDITORIAL,
 )
-output_format = st.selectbox(
-    "Backgrounder type",
-    options=format_options,
-    index=format_options.index(last_format),
-    format_func=lambda value: value.value,
-    key=f"format_{active_id_value}",
+format_key = f"format_{active_id_value}"
+selected_format = BackgrounderFormat(st.session_state.get(format_key, last_format))
+st.write("Backgrounder type")
+with st.popover(
+    selected_format.value,
     help="Choose the intended format for this request. All results require editorial review.",
     disabled=pending_research is not None,
-)
-st.caption("Which backgrounder type should I choose?")
-for kind, description in FORMAT_DESCRIPTIONS.items():
-    st.markdown(f"**{kind.value}** — {description}")
+    use_container_width=True,
+):
+    output_format = st.radio(
+        "Backgrounder type",
+        options=format_options,
+        index=format_options.index(last_format),
+        format_func=lambda value: value.value,
+        captions=[FORMAT_DESCRIPTIONS[value] for value in format_options],
+        key=format_key,
+        label_visibility="collapsed",
+        disabled=pending_research is not None,
+    )
 with st.expander("Research settings (optional)"):
     geography = st.text_input(
         "Geography (optional)",

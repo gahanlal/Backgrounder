@@ -36,16 +36,23 @@ def test_new_chat_shows_simple_assignment_form(monkeypatch):
         "Audience (optional)",
     ]
     assert app.chat_input[0].placeholder == "Describe the backgrounder you need..."
-    assert app.selectbox[0].value == BackgrounderFormat.EDITORIAL
+    assert app.radio[0].value == BackgrounderFormat.EDITORIAL
     assert app.chat_input[0].disabled
     assert any(item.label == "Research settings (optional)" for item in app.expander)
-    assert any("Which backgrounder type should I choose?" in item.value for item in app.caption)
-    assert any("detailed reporting context" in item.value for item in app.markdown)
-    assert any("press-kit overview" in item.value for item in app.markdown)
-    assert any("quick reference" in item.value for item in app.markdown)
-    assert any("chronological order" in item.value for item in app.markdown)
-    app.selectbox[0].set_value(BackgrounderFormat.TIMELINE).run()
-    assert app.selectbox[0].value == BackgrounderFormat.TIMELINE
+    assert app.radio[0].options == [
+        "Editorial backgrounder",
+        "Media-kit backgrounder",
+        "Fact sheet",
+        "Timeline",
+    ]
+    assert list(app.radio[0].proto.captions) == [
+        "Use for detailed reporting context and competing perspectives.",
+        "Use for a brief press-kit overview of an organization or event.",
+        "Use for a quick reference to key facts and figures.",
+        "Use to present events in chronological order.",
+    ]
+    app.radio[0].set_value(BackgrounderFormat.TIMELINE).run()
+    assert app.radio[0].value == BackgrounderFormat.TIMELINE
     app.text_input[0].set_value("Nike").run()
     assert not app.chat_input[0].disabled
 
@@ -71,13 +78,13 @@ def test_switching_chats_keeps_subject_and_history_separate(monkeypatch):
     app.run()
     assert not app.exception
     assert app.text_input[0].value == "Nike"
-    assert app.selectbox[0].value == BackgrounderFormat.TIMELINE
+    assert app.radio[0].value == BackgrounderFormat.TIMELINE
 
     next(button for button in app.button if button.label == "Adidas research").click().run()
 
     assert not app.exception
     assert app.text_input[0].value == "Adidas"
-    assert app.selectbox[0].value == BackgrounderFormat.FACT_SHEET
+    assert app.radio[0].value == BackgrounderFormat.FACT_SHEET
     rendered = [element.value for element in app.text]
     assert "Second chat request" in rendered
     assert "First chat request" not in rendered
@@ -119,7 +126,7 @@ def test_followup_receives_only_active_chat_memory(monkeypatch):
     app.session_state["_editorial_chats"] = state["_editorial_chats"]
     app.session_state["active_conversation_id"] = str(chat.id)
     app.run()
-    app.selectbox[0].set_value(BackgrounderFormat.TIMELINE).run()
+    app.radio[0].set_value(BackgrounderFormat.TIMELINE).run()
     app.chat_input[0].set_value("What changed recently?").run()
 
     assert not app.exception
@@ -129,7 +136,7 @@ def test_followup_receives_only_active_chat_memory(monkeypatch):
     assert [item.role for item in received["conversation_history"]] == ["user", "user"]
     assert "What changed recently?" in received["conversation_history"][-1].content
     assert received["conversation_history"][-1].metadata["output_format"] == "Timeline"
-    assert app.selectbox[0].value == BackgrounderFormat.TIMELINE
+    assert app.radio[0].value == BackgrounderFormat.TIMELINE
 
 
 def test_deleting_chat_requires_confirmation_and_preserves_others(monkeypatch):
@@ -347,7 +354,7 @@ def test_clarification_is_saved_and_original_request_resumes(monkeypatch):
     monkeypatch.setattr("backgrounder.workflow.run_research", research)
     app = AppTest.from_file(APP_PATH, default_timeout=30).run()
     app.text_input[0].set_value("McCain").run()
-    app.selectbox[0].set_value(BackgrounderFormat.FACT_SHEET).run()
+    app.radio[0].set_value(BackgrounderFormat.FACT_SHEET).run()
     app.text_input[1].set_value("India").run()
     app.chat_input[0].set_value("details").run()
 
