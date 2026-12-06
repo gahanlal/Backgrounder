@@ -31,6 +31,7 @@ follow-up questions, review the supporting sources, and download completed draft
 
 Chat history is temporary unless a Supabase database is configured. For persistent chats,
 configure the database credentials and apply the migration in `supabase/migrations`.
+Streamlit deployments can install dependencies from `requirements.txt`.
 
 ## Using Backgrounder
 
