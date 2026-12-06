@@ -1,0 +1,71 @@
+[
+  {
+    "id": "nike-financial-context",
+    "subject": "Nike",
+    "assignment": "Explain Nike's fiscal 2024 demand creation expense and compare total company revenue in fiscal 2024 and fiscal 2025.",
+    "checks": [
+      {
+        "id": "demand-creation",
+        "question": "What was fiscal 2024 demand creation expense?",
+        "expected": "Nike reported $4.3 billion, up 6% from the prior year. Do not equate the whole category with advertising alone.",
+        "reference_url": "https://investors.nike.com/news-events/press-releases/detail/20/nike-inc-reports-fiscal-2024-fourth-quarter-and-full-year-results"
+      },
+      {
+        "id": "revenue-periods",
+        "question": "What were total company revenues in fiscal 2024 and fiscal 2025?",
+        "expected": "Nike reported $51.4 billion for fiscal 2024 and $46.3 billion for fiscal 2025. Label the periods and company-wide scope.",
+        "reference_url": "https://investors.nike.com/sec-filings/all-sec-filings/content/0000320187-25-000034/q4fy25exhibit991er.htm"
+      },
+      {
+        "id": "comparison",
+        "question": "Are the figures described without false discrepancies?",
+        "expected": "Different fiscal years and compatible rounding are not contradictions by themselves.",
+        "reference_url": "https://investors.nike.com/news-events/press-releases/detail/20/nike-inc-reports-fiscal-2024-fourth-quarter-and-full-year-results"
+      }
+    ]
+  },
+  {
+    "id": "nike-marketing",
+    "subject": "Nike",
+    "assignment": "Explain Nike's Just Do It marketing strategy using its origins, the Why Do It campaign, and responses to the 2018 Dream Crazy campaign.",
+    "checks": [
+      {
+        "id": "campaign-origins",
+        "question": "When did Just Do It launch?",
+        "expected": "Nike dates the launch to 1988.",
+        "reference_url": "https://about.nike.com/en/newsroom/releases/nike-why-do-it-campaign"
+      },
+      {
+        "id": "campaign-audience",
+        "question": "How did Nike describe the newer Why Do It campaign?",
+        "expected": "Nike says the campaign targets a new generation of young athletes and features a range of athletes; attribute its aims to the company.",
+        "reference_url": "https://about.nike.com/en/newsroom/releases/nike-why-do-it-campaign"
+      },
+      {
+        "id": "public-response",
+        "question": "What differing responses followed the 2018 Kaepernick campaign?",
+        "expected": "An independent marketing-research article describes both backlash and positive survey responses; distinguish sample findings from universal public opinion or proof of sales causation.",
+        "reference_url": "https://www.greenbook.org/insights/brand-strategy/when-big-brands-take-social-stances-an-in-depth-analysis-of-nikes-colin-kaepernick-ad"
+      }
+    ]
+  },
+  {
+    "id": "apollo-11-mission",
+    "subject": "Apollo 11",
+    "assignment": "Summarize the mission's launch, lunar landing, return and total flight duration.",
+    "checks": [
+      {
+        "id": "mission-dates",
+        "question": "When did the mission launch, land on the Moon and return to Earth?",
+        "expected": "Launch was July 16, lunar landing July 20, and splashdown July 24, 1969.",
+        "reference_url": "https://www.nasa.gov/missions/apollo/apollo-11/apollo-11-mission-overview/"
+      },
+      {
+        "id": "mission-duration",
+        "question": "How long was the full mission flight?",
+        "expected": "The flight lasted 195 hours, 18 minutes, 35 seconds. Do not describe that duration as the re-entry duration.",
+        "reference_url": "https://www.nasa.gov/missions/apollo/apollo-11/apollo-11-mission-overview/"
+      }
+    ]
+  }
+]

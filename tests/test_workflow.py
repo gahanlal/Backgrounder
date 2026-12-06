@@ -29,6 +29,8 @@ from backgrounder.workflow import (
     ClarificationCheck,
     ConflictAssessment,
     ConflictAssessmentResult,
+    CorroborationCandidate,
+    CorroborationReview,
     CoverageAssessment,
     CoverageReview,
     CrossSourceConflict,
@@ -38,6 +40,10 @@ from backgrounder.workflow import (
     DraftSummary,
     EditorialOutline,
     EditorialReview,
+    NarrativeAssessment,
+    NarrativeParagraph,
+    NarrativeReview,
+    NarrativeRewrite,
     OutlineSection,
     QuoteSelection,
     ResearchDraftError,
@@ -48,6 +54,7 @@ from backgrounder.workflow import (
     clarification_question,
     diverse_sources,
     numeric_evidence_issues,
+    select_question_passages,
     source_quote_segments,
 )
 
@@ -164,6 +171,8 @@ class FakeLLM:
                     for candidate in ast.literal_eval(prompt)
                 ]
             )
+        if model_type is CorroborationReview:
+            return CorroborationReview(candidates=[])
         if model_type is DraftSection:
             return DraftSection(
                 heading="Events",
@@ -173,6 +182,24 @@ class FakeLLM:
             return DraftSummary(
                 paragraphs=[DraftParagraph(claim_numbers=[999] if self.missing_summary else [1])],
                 limitations=[],
+            )
+        if model_type is NarrativeRewrite:
+            return NarrativeRewrite(
+                paragraphs=[
+                    NarrativeParagraph(paragraph_number=item["number"], text=item["original_text"])
+                    for item in ast.literal_eval(prompt)
+                ]
+            )
+        if model_type is NarrativeReview:
+            return NarrativeReview(
+                assessments=[
+                    NarrativeAssessment(
+                        paragraph_number=item["number"],
+                        supported_and_complete=True,
+                        note="Compared with the linked evidence.",
+                    )
+                    for item in ast.literal_eval(prompt)
+                ]
             )
         if model_type is EditorialReview:
             self.review_calls += 1
@@ -211,7 +238,7 @@ class FakeProviders:
 
     def search(self, queries, max_results_per_provider, domains=None):
         self.queries.append(queries)
-        if queries == ["initial"]:
+        if queries[0] == "initial":
             return [self.sources[0].result], {"provider: initial": "unavailable"}
         return [
             source.result.model_copy(update={"query": "follow-up"}) for source in self.sources
@@ -275,12 +302,16 @@ def test_workflow_researches_gaps_and_exports_evidence(monkeypatch):
         "fill_gaps",
         "reassess_gaps",
         "compare_sources",
+        "identify_corroboration",
         "create_outline",
         "write_backgrounder",
         "review_backgrounder",
         "assess_coverage",
     ]
-    assert workflow._providers.queries == [["initial"], ["follow-up"]]
+    assert workflow._providers.queries == [
+        ["initial", "Example When?"],
+        ["follow-up", "Example Need independent confirmation"],
+    ]
     assert len(run.sources) == 2
     assert len(run.claims) == 2
     assert run.output_format == BackgrounderFormat.TIMELINE
@@ -353,6 +384,45 @@ def test_coverage_feedback_requests_one_evidence_based_revision(monkeypatch):
     assert stages.count("assess_coverage") == 2
     assert "Check additional detail" in llm.prompts[DraftSection][1]
     assert run.question_coverage[0].status == "covered"
+
+
+def test_missing_coverage_triggers_bounded_search_before_revision(monkeypatch):
+    workflow, llm = setup_workflow(monkeypatch, coverage_needs_revision=True)
+    third = make_source(3)
+    llm.sources.append(third)
+    workflow._settings.max_gap_search_queries = 1
+    stages = []
+
+    run = workflow.run("Example", "Explain", on_stage=stages.append)
+
+    assert "research_coverage_gaps" in stages
+    assert workflow._providers.queries[-1] == ["Example When?"]
+    assert third.id in [source.id for source in run.sources]
+    assert "Event 3." in llm.prompts[EditorialOutline][-1]
+    assert run.question_coverage[0].status == "covered"
+
+
+def test_unresolved_coverage_is_prominent_in_word_export(monkeypatch):
+    workflow, llm = setup_workflow(monkeypatch)
+    original = llm.structured
+
+    def structured(instructions, prompt, model_type):
+        if model_type is CoverageReview:
+            return CoverageReview(
+                assessments=[
+                    CoverageAssessment(question_number=1, status="missing", note="No date.")
+                ]
+            )
+        return original(instructions, prompt, model_type)
+
+    monkeypatch.setattr(llm, "structured", structured)
+    run = workflow.run("Example", "Explain")
+    document = Document(BytesIO(build_docx(run)))
+    content = [paragraph.text for paragraph in document.paragraphs]
+    assert content.index("Coverage warning: important assignment questions remain incomplete.") < (
+        content.index("Executive summary")
+    )
+    assert "missing: When? No date." in content
 
 
 def test_workflow_handles_gap_search_with_no_queries(monkeypatch):
@@ -428,6 +498,110 @@ def test_draft_paragraphs_preserve_claim_wording(monkeypatch):
     run = workflow.run("Example", "Explain")
     assert run.backgrounder.sections[0].body == run.claims[1].statement
     assert "re-entry lasted 195 hours" not in run.backgrounder.sections[0].body
+
+
+def test_rewritten_prose_keeps_evidence_and_is_reviewed(monkeypatch):
+    workflow, llm = setup_workflow(monkeypatch)
+    original = llm.structured
+
+    def structured(instructions, prompt, model_type):
+        if model_type is NarrativeRewrite:
+            return NarrativeRewrite(
+                paragraphs=[
+                    NarrativeParagraph(
+                        paragraph_number=item["number"],
+                        text=item["original_text"].replace("Event 2.", "Event 2 happened."),
+                    )
+                    for item in ast.literal_eval(prompt)
+                ]
+            )
+        return original(instructions, prompt, model_type)
+
+    monkeypatch.setattr(llm, "structured", structured)
+    run = workflow.run("Example", "Explain")
+    paragraph = run.backgrounder.sections[0].paragraphs[0]
+    assert paragraph.text == "Event 2 happened."
+    assert paragraph.claim_ids == [run.claims[1].id]
+    assert source_numbers_for_claims(paragraph.claim_ids, run.claims, run.sources) == [2]
+    assert "Event 2 happened." in llm.prompts[EditorialReview][0]
+
+
+def test_invalid_narrative_numbers_fall_back_to_linked_claims(monkeypatch):
+    workflow, llm = setup_workflow(monkeypatch)
+    original = llm.structured
+    attempts = []
+
+    def structured(instructions, prompt, model_type):
+        if model_type is NarrativeRewrite:
+            attempts.append(prompt)
+            return NarrativeRewrite(
+                paragraphs=[
+                    NarrativeParagraph(paragraph_number=1, text="Invented event 999."),
+                    NarrativeParagraph(paragraph_number=2, text="Invented event 999."),
+                ]
+            )
+        return original(instructions, prompt, model_type)
+
+    monkeypatch.setattr(llm, "structured", structured)
+    run = workflow.run("Example", "Explain")
+    assert len(attempts) == 2
+    assert run.backgrounder.sections[0].body == "Event 2."
+    assert any("prose rewrite failed validation" in item for item in run.backgrounder.limitations)
+    assert llm.review_calls == 1
+
+
+def test_unsupported_rewrite_is_replaced_before_editorial_review(monkeypatch):
+    workflow, llm = setup_workflow(monkeypatch)
+    original = llm.structured
+
+    def structured(instructions, prompt, model_type):
+        if model_type is NarrativeRewrite:
+            return NarrativeRewrite(
+                paragraphs=[
+                    NarrativeParagraph(
+                        paragraph_number=item["number"],
+                        text=item["original_text"] + " This caused major losses.",
+                    )
+                    for item in ast.literal_eval(prompt)
+                ]
+            )
+        if model_type is NarrativeReview:
+            return NarrativeReview(
+                assessments=[
+                    NarrativeAssessment(
+                        paragraph_number=item["number"],
+                        supported_and_complete=False,
+                        note="Unsupported cause.",
+                    )
+                    for item in ast.literal_eval(prompt)
+                ]
+            )
+        return original(instructions, prompt, model_type)
+
+    monkeypatch.setattr(llm, "structured", structured)
+    run = workflow.run("Example", "Explain")
+    assert "major losses" not in run.backgrounder.sections[0].body
+    assert "major losses" not in llm.prompts[EditorialReview][0]
+    assert any("did not pass" in item for item in run.backgrounder.limitations)
+
+
+def test_invalid_narrative_review_is_reported_and_retains_claim_wording(monkeypatch):
+    workflow, llm = setup_workflow(monkeypatch)
+    original = llm.structured
+    attempts = []
+
+    def structured(instructions, prompt, model_type):
+        if model_type is NarrativeReview:
+            attempts.append(prompt)
+            return NarrativeReview(assessments=[])
+        return original(instructions, prompt, model_type)
+
+    monkeypatch.setattr(llm, "structured", structured)
+    run = workflow.run("Example", "Explain")
+    assert len(attempts) == 2
+    assert run.backgrounder.sections[0].body == "Event 2."
+    assert any("rewrite evidence check failed" in item for item in run.backgrounder.limitations)
+    assert llm.review_calls == 1
 
 
 def test_async_workflow_does_not_block_event_loop(monkeypatch):
@@ -550,6 +724,65 @@ def test_extraction_selects_and_verifies_relevant_later_passages(monkeypatch):
 
     assert assessed[0].evidence_passage_ids == [source.passages[27].id]
     assert assessed[0].verification_status == "supported"
+
+
+def test_passages_are_selected_for_distinct_research_questions():
+    source = make_source(1)
+    passages = [
+        Passage(source_id=source.id, text=f"Generic discussion {i}.", content_hash=str(i))
+        for i in range(35)
+    ]
+    passages[27].text = "Audited revenue reached 120 million dollars."
+    passages[32].text = "The sponsorship agreement began in 2019."
+    selected = select_question_passages(
+        passages, ["What was audited revenue?", "When did sponsorship begin?"], "revenue", 6
+    )
+    assert passages[27] in selected
+    assert passages[32] in selected
+    assert len(selected) <= 6
+
+
+def test_passage_budget_round_robins_questions_before_second_matches():
+    source = make_source(1)
+    passages = [
+        Passage(source_id=source.id, text=f"Generic discussion {i}.", content_hash=str(i))
+        for i in range(30)
+    ]
+    for index, text in {
+        20: "Audited revenue report first finding.",
+        21: "Audited revenue report second finding.",
+        25: "Sponsorship contract first finding.",
+        26: "Sponsorship contract second finding.",
+    }.items():
+        passages[index].text = text
+    selected = select_question_passages(
+        passages, ["Audited revenue?", "Sponsorship contract?"], "revenue", 4
+    )
+    assert passages[20] in selected
+    assert passages[25] in selected
+
+
+def test_discovery_searches_each_question_within_budget(monkeypatch):
+    workflow, _ = setup_workflow(monkeypatch)
+    workflow._settings.max_search_queries = 2
+    specification = ResearchSpecification(
+        subject="Example",
+        subject_category="brand",
+        entity_identity="Example brand",
+        objectives=["Context"],
+        research_domains=["History"],
+    )
+    result = workflow._discover_sources(
+        {
+            "specification": specification,
+            "plan": ResearchPlan(
+                research_questions=["What happened?", "Why did it happen?"],
+                search_queries=["primary records", "other"],
+            ),
+        }
+    )
+    assert workflow._providers.queries[-1] == ["primary records", "Example brand What happened?"]
+    assert "did not cover all" in result["planning_warnings"][0]
 
 
 def test_discovery_prefers_different_hosts_and_keeps_stable_order():
@@ -699,6 +932,41 @@ def test_conflict_screen_discards_compatible_claims(monkeypatch):
     assert result["potential_conflicts"][0].claim_ids == [claims[0].id, claims[3].id]
 
 
+def test_corroboration_suggestions_require_distinct_sources(monkeypatch):
+    workflow, llm = setup_workflow(monkeypatch)
+    sources = [make_source(1), make_source(2)]
+    claims = [
+        Claim(
+            statement=source.passages[0].text,
+            claim_type="fact",
+            verification_status="supported",
+            evidence_passage_ids=[source.passages[0].id],
+        )
+        for source in sources
+    ]
+    claims.append(claims[0].model_copy(update={"id": uuid4()}))
+    calls = []
+
+    def structured(_instructions, _prompt, model_type):
+        assert model_type is CorroborationReview
+        calls.append(1)
+        return CorroborationReview(
+            candidates=[
+                CorroborationCandidate(
+                    claim_numbers=[1, 3] if len(calls) == 1 else [1, 2],
+                    note="Check independent reporting.",
+                )
+            ]
+        )
+
+    monkeypatch.setattr(llm, "structured", structured)
+    result = workflow._identify_corroboration(
+        {"assignment": "Events", "claims": claims, "sources": sources}
+    )
+    assert len(calls) == 2
+    assert result["corroboration_suggestions"][0].claim_ids == [claims[0].id, claims[1].id]
+
+
 @pytest.mark.parametrize("eventually_valid", [True, False])
 def test_conflict_screen_retries_invalid_assessments(monkeypatch, eventually_valid):
     workflow, llm = setup_workflow(monkeypatch)
@@ -811,6 +1079,42 @@ def test_followup_can_retrieve_previously_discovered_but_unattempted_source(monk
     assert len(result["search_results"]) == 2
     assert result["search_results"][0].matched_queries == ["test", "follow-up"]
     assert first.result.matched_queries == []
+
+
+def test_gap_search_includes_a_selected_claim_and_unanswered_question(monkeypatch):
+    workflow, llm = setup_workflow(monkeypatch)
+    first = llm.sources[0]
+    claim = Claim(
+        statement=first.passages[0].text,
+        claim_type="fact",
+        verification_status="supported",
+        evidence_passage_ids=[first.passages[0].id],
+    )
+    workflow._fill_gaps(
+        {
+            "specification": ResearchSpecification(
+                subject="Example",
+                subject_category="event",
+                entity_identity="Example",
+                objectives=["Context"],
+                research_domains=["History"],
+            ),
+            "gaps": ResearchGaps(
+                unanswered_questions=["Why did it happen?"],
+                targeted_queries=["primary records"],
+                corroboration_claim_numbers=[1],
+            ),
+            "search_results": [first.result],
+            "attempted_urls": [str(first.result.url)],
+            "sources": [first],
+            "claims": [claim],
+        }
+    )
+    assert workflow._providers.queries[-1] == [
+        "primary records",
+        "Example Event 1. independent reporting",
+        "Example Why did it happen?",
+    ]
 
 
 def test_retrieval_replaces_failed_sources_with_bounded_candidates(monkeypatch):

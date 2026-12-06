@@ -28,6 +28,17 @@ def build_docx(run: ResearchRun) -> bytes:
         "AI-assisted research draft — independent human editorial review required."
     )
 
+    uncovered = [item for item in run.question_coverage if item.status != "covered"]
+    if uncovered:
+        document.add_paragraph(
+            "Coverage warning: important assignment questions remain incomplete."
+        ).runs[0].bold = True
+        document.add_heading("Unanswered or partially answered assignment questions", level=1)
+        for item in uncovered:
+            document.add_paragraph(
+                f"{item.status}: {item.question} {item.note}", style="List Bullet"
+            )
+
     document.add_heading("Executive summary", level=1)
 
     def add_text(text: str, claim_ids: list[UUID]) -> None:
@@ -79,6 +90,16 @@ def build_docx(run: ResearchRun) -> bytes:
                 f"{conflict.description} Sources: "
                 f"{', '.join(f'[{number}]' for number in numbers)}. "
                 f"Follow-up: {conflict.follow_up}",
+                style="List Bullet",
+            )
+
+    if run.corroboration_suggestions:
+        document.add_heading("Possible corroboration to verify", level=1)
+        document.add_paragraph("These are model suggestions, not proof of independent reporting.")
+        for item in run.corroboration_suggestions:
+            numbers = source_numbers_for_claims(item.claim_ids, run.claims, run.sources)
+            document.add_paragraph(
+                f"{item.note} Sources: {', '.join(f'[{number}]' for number in numbers)}.",
                 style="List Bullet",
             )
 

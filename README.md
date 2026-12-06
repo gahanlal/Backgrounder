@@ -61,18 +61,18 @@ flowchart TD
     Clarify -->|Ready to research| Spec["Understand assignment and build research plan"]
 
     subgraph Research["LangGraph research workflow"]
-        Spec --> Search["Discover sources<br/>OpenAI web search, then provider fallbacks"]
+        Spec --> Search["Search by research question<br/>OpenAI web search, then provider fallbacks"]
         Search --> Retrieve["Retrieve and extract source passages<br/>respect robots.txt"]
         Retrieve --> Claims["Extract claims and assess support against passages"]
         Claims --> Gaps["Identify gaps and run targeted follow-up searches"]
         Gaps --> Reassess["Reassess remaining gaps"]
-        Reassess --> Compare["Propose and screen potential source conflicts"]
+        Reassess --> Compare["Screen conflicts and suggest possible corroboration"]
         Compare --> Outline["Plan editorial outline"]
-        Outline --> Draft["Specialist sections and coordinator summary"]
+        Outline --> Draft["Select claims and rewrite linked paragraphs"]
         Draft --> Review["Editorial review"]
         Review -->|Revise, within limits| Draft
         Review -->|Pass| Coverage["Assess assignment coverage"]
-        Coverage -->|Revise, within limits| Draft
+        Coverage -->|Research missing answers, within limits| Gaps
     end
 
     Coverage -->|Finished| Result["Source-linked draft, limitations and editor checks"]
@@ -91,7 +91,40 @@ flowchart TD
 
 Retrieved passages and claim links support the draft and review stages; chat memory provides
 context but is not evidence. Search and retrieval are bounded, and inaccessible sources or
-remaining gaps can limit the result. A human editor must verify the output.
+remaining gaps can limit the result. Corroboration suggestions and prose checks are model
+assessments, not proof that reporting is independent or facts are correct. A human editor must
+verify the output.
+
+## Evaluating output
+
+[The evaluation cases](evaluation/cases.json) cover Nike marketing and financial context and
+Apollo 11.
+Their reference facts are linked to primary sources, but the cases are **provisional** and have
+not been reviewed or annotated by journalists. They are a starting point, not a publication
+quality benchmark.
+
+To compare changes, run each case's subject and assignment before and after the change. Have
+an editor inspect the drafts, linked passages, original references, every claim and every
+reported conflict. Count factual assertions in the draft, including any unsupported assertions
+introduced during rewriting, rather than only the research-stage claims. Generate one blank
+review per run; for example, in PowerShell:
+
+```powershell
+uv run python -m evaluation.review template apollo-11-mission |
+  Set-Content -Encoding utf8 "$env:TEMP\apollo-before.json"
+```
+
+Fill in the reviewer role, each check's `covered`, `partial`, or `missing` verdict and an
+explanatory note, plus the numbers of claims and conflicts reviewed and found unsupported or
+false. Use a separate file for the after run. Then score each completed file:
+
+```powershell
+uv run python -m evaluation.review score "$env:TEMP\apollo-before.json"
+```
+
+Scores report coverage and error fractions only for what the editor reviewed; zero reviewed
+claims or conflicts produce `null` rates, not a perfect score. Review the same scope before and
+after. Do not commit private reviews or treat a passing score as proof of factual accuracy.
 
 ## Important
 

@@ -35,10 +35,12 @@ STAGES = {
     "fill_gaps": "Researching priority gaps",
     "reassess_gaps": "Reassessing unresolved gaps",
     "compare_sources": "Comparing source accounts",
+    "identify_corroboration": "Looking for possible corroborating accounts",
     "create_outline": "Planning the editorial structure",
     "write_backgrounder": "Drafting from assessed claims",
     "review_backgrounder": "Reviewing the draft",
     "assess_coverage": "Checking the draft against the assignment",
+    "research_coverage_gaps": "Researching unanswered assignment questions",
 }
 NEW_CHAT = "__new_chat__"
 FORMAT_DESCRIPTIONS = {
@@ -79,6 +81,14 @@ def format_run_for_chat(run: ResearchRun) -> str:
                     f"{', '.join(f'[{number}]' for number in numbers)}. "
                     f"Follow-up: {conflict.follow_up}"
                 )
+        if run.corroboration_suggestions:
+            parts.append("## Possible corroboration to verify")
+            parts.append("These are model suggestions, not proof of independent reporting.")
+            for item in run.corroboration_suggestions:
+                numbers = source_numbers_for_claims(item.claim_ids, run.claims, run.sources)
+                parts.append(
+                    f"- {item.note} Sources: {', '.join(f'[{number}]' for number in numbers)}."
+                )
         if run.sources:
             parts.append("## Retrieved sources")
             parts.extend(
@@ -93,8 +103,13 @@ def format_run_for_chat(run: ResearchRun) -> str:
         f"# {document.title}",
         f"*{run.output_format.value} · Research cutoff: {document.research_cutoff.isoformat()}*",
         "**AI-assisted research draft — independent human editorial review required.**",
-        "## Executive summary",
     ]
+    uncovered = [item for item in run.question_coverage if item.status != "covered"]
+    if uncovered:
+        parts.append("**Coverage warning: important assignment questions remain incomplete.**")
+        parts.append("## Unanswered or partially answered assignment questions")
+        parts.extend(f"- **{item.status}** — {item.question} {item.note}" for item in uncovered)
+    parts.append("## Executive summary")
 
     def add_text(text: str, claim_ids: list[UUID]) -> None:
         parts.append(text)
@@ -133,6 +148,14 @@ def format_run_for_chat(run: ResearchRun) -> str:
                 f"- {conflict.description} Sources: "
                 f"{', '.join(f'[{number}]' for number in numbers)}. "
                 f"Follow-up: {conflict.follow_up}"
+            )
+    if run.corroboration_suggestions:
+        parts.append("## Possible corroboration to verify")
+        parts.append("These are model suggestions, not proof of independent reporting.")
+        for item in run.corroboration_suggestions:
+            numbers = source_numbers_for_claims(item.claim_ids, run.claims, run.sources)
+            parts.append(
+                f"- {item.note} Sources: {', '.join(f'[{number}]' for number in numbers)}."
             )
     if run.review_notes:
         parts.append("## Checks for the editor")

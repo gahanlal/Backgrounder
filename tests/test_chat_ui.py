@@ -13,6 +13,7 @@ from backgrounder.models import (
     Claim,
     EvidenceParagraph,
     Passage,
+    QuestionCoverage,
     ResearchPlan,
     ResearchRun,
     ResearchSpecification,
@@ -110,6 +111,11 @@ def test_followup_receives_only_active_chat_memory(monkeypatch):
                 research_domains=["India"],
             ),
             plan=ResearchPlan(research_questions=["What changed?"], search_queries=["Nike"]),
+            question_coverage=[
+                QuestionCoverage(
+                    question="What changed?", status="partial", note="Details missing."
+                )
+            ],
             backgrounder=Backgrounder(
                 title="Backgrounder",
                 subject="Nike",
@@ -137,6 +143,9 @@ def test_followup_receives_only_active_chat_memory(monkeypatch):
     assert "What changed recently?" in received["conversation_history"][-1].content
     assert received["conversation_history"][-1].metadata["output_format"] == "Timeline"
     assert app.radio[0].value == BackgrounderFormat.TIMELINE
+    result = next(item.value for item in app.markdown if "Coverage warning:" in item.value)
+    assert result.index("Coverage warning:") < result.index("## Executive summary")
+    assert "What changed? Details missing." in result
 
 
 def test_deleting_chat_requires_confirmation_and_preserves_others(monkeypatch):
@@ -216,8 +225,12 @@ def test_saved_research_is_reopened_with_paragraph_evidence(monkeypatch):
             ],
         ),
     )
-    old_snapshot = run.model_dump(mode="json", exclude={"unavailable_sources"})
-    assert ResearchRun.model_validate(old_snapshot).unavailable_sources == []
+    old_snapshot = run.model_dump(
+        mode="json", exclude={"unavailable_sources", "corroboration_suggestions"}
+    )
+    restored = ResearchRun.model_validate(old_snapshot)
+    assert restored.unavailable_sources == []
+    assert restored.corroboration_suggestions == []
     store.add_message(
         chat.id,
         "assistant",

@@ -143,6 +143,11 @@ class PotentialConflict(StrictModel):
     follow_up: str
 
 
+class CorroborationSuggestion(StrictModel):
+    claim_ids: list[UUID] = Field(min_length=2)
+    note: str
+
+
 class QuestionCoverage(StrictModel):
     question: str
     status: Literal["covered", "partial", "missing"]
@@ -182,5 +187,6 @@ class ResearchRun(StrictModel):
     research_warnings: list[str] = Field(default_factory=list)
     unavailable_sources: list[RetrievalIssue] = Field(default_factory=list)
     potential_conflicts: list[PotentialConflict] = Field(default_factory=list)
+    corroboration_suggestions: list[CorroborationSuggestion] = Field(default_factory=list)
     question_coverage: list[QuestionCoverage] = Field(default_factory=list)
     output_format: BackgrounderFormat = BackgrounderFormat.EDITORIAL
