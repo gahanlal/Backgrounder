@@ -12,8 +12,14 @@ from backgrounder.citations import evidence_for_claim, source_numbers_for_claims
 from backgrounder.config import get_settings
 from backgrounder.documents import build_docx
 from backgrounder.llm import LLMConfigurationError
-from backgrounder.models import BackgrounderFormat, Conversation, ConversationMessage, ResearchRun
-from backgrounder.workflow import run_research
+from backgrounder.models import (
+    BackgrounderFormat,
+    Conversation,
+    ConversationMessage,
+    PendingResearch,
+    ResearchRun,
+)
+from backgrounder.workflow import clarification_question, run_research
 
 logging.basicConfig(level=logging.INFO)
 
@@ -34,6 +40,12 @@ STAGES = {
     "assess_coverage": "Checking the draft against the assignment",
 }
 NEW_CHAT = "__new_chat__"
+FORMAT_DESCRIPTIONS = {
+    BackgrounderFormat.EDITORIAL: "Use for detailed reporting context and competing perspectives.",
+    BackgrounderFormat.MEDIA_KIT: "Use for a brief press-kit overview of an organization or event.",
+    BackgrounderFormat.FACT_SHEET: "Use for a quick reference to key facts and figures.",
+    BackgrounderFormat.TIMELINE: "Use to present events in chronological order.",
+}
 
 
 def short_title(title: str, limit: int = 48) -> str:
@@ -330,6 +342,14 @@ if active_id_value != NEW_CHAT:
     else:
         messages = conversation_store.list_messages(active_id)
 
+pending_research: PendingResearch | None = None
+if messages and "pending_research" in messages[-1].metadata:
+    try:
+        pending_research = PendingResearch.model_validate(messages[-1].metadata["pending_research"])
+    except ValidationError as exc:
+        st.error(f"Could not load the pending research request: {exc}")
+        st.stop()
+
 memory_warning = st.session_state.get("memory_warning")
 if memory_warning and memory_warning["conversation_id"] == active_id_value:
     st.warning(memory_warning["message"])
@@ -351,10 +371,17 @@ else:
 
 subject = st.text_input(
     "Subject",
-    value=(active_conversation.active_subject or "") if active_conversation else "",
+    value=(
+        pending_research.subject
+        if pending_research
+        else (active_conversation.active_subject or "")
+        if active_conversation
+        else ""
+    ),
     placeholder="e.g. Nike",
     help="For follow-ups, leave this unchanged to keep the current subject.",
     key=f"subject_{active_id_value}",
+    disabled=pending_research is not None,
 )
 format_options = list(BackgrounderFormat)
 last_format = next(
@@ -372,14 +399,30 @@ output_format = st.selectbox(
     format_func=lambda value: value.value,
     key=f"format_{active_id_value}",
     help="Choose the intended format for this request. All results require editorial review.",
+    disabled=pending_research is not None,
 )
+st.caption(FORMAT_DESCRIPTIONS[output_format])
+with st.expander("Which backgrounder type should I choose?"):
+    for kind, description in FORMAT_DESCRIPTIONS.items():
+        st.markdown(f"**{kind.value}** — {description}")
 with st.expander("Research settings (optional)"):
-    geography = st.text_input("Geography (optional)", key=f"geography_{active_id_value}")
-    timeframe = st.text_input("Research period (optional)", key=f"timeframe_{active_id_value}")
+    geography = st.text_input(
+        "Geography (optional)",
+        value=(pending_research.geography or "") if pending_research else "",
+        key=f"geography_{active_id_value}",
+        disabled=bool(pending_research),
+    )
+    timeframe = st.text_input(
+        "Research period (optional)",
+        value=(pending_research.timeframe or "") if pending_research else "",
+        key=f"timeframe_{active_id_value}",
+        disabled=bool(pending_research),
+    )
     audience = st.text_input(
         "Audience (optional)",
-        value="Media professionals",
+        value=(pending_research.audience or "") if pending_research else "Media professionals",
         key=f"audience_{active_id_value}",
+        disabled=bool(pending_research),
     )
 
 for message in messages:
@@ -395,7 +438,9 @@ if not has_subject:
 
 assignment = st.chat_input(
     (
-        "Ask a follow-up about this subject..."
+        "Answer the clarification question..."
+        if pending_research
+        else "Ask a follow-up about this subject..."
         if active_conversation
         else "Describe the backgrounder you need..."
     ),
@@ -419,32 +464,70 @@ if assignment:
                 st.session_state["active_conversation_id"] = str(active_conversation.id)
 
             current_id = active_conversation.id
-            request = prompt_text(
-                effective_subject,
-                assignment.strip(),
-                geography.strip() or None,
-                timeframe.strip() or None,
-                audience.strip() or None,
-                output_format,
-            )
-            conversation_store.add_message(
-                current_id, "user", request, metadata={"output_format": output_format.value}
-            )
+            if pending_research:
+                pending = pending_research.model_copy(
+                    update={
+                        "clarifications": [*pending_research.clarifications, assignment.strip()]
+                    }
+                )
+                request = assignment.strip()
+            else:
+                pending = PendingResearch(
+                    subject=effective_subject,
+                    assignment=assignment.strip(),
+                    geography=geography.strip() or None,
+                    timeframe=timeframe.strip() or None,
+                    audience=audience.strip() or None,
+                    output_format=output_format,
+                )
+                request = prompt_text(
+                    pending.subject,
+                    pending.assignment,
+                    pending.geography,
+                    pending.timeframe,
+                    pending.audience,
+                    pending.output_format,
+                )
+            metadata: dict[str, object] = {"output_format": pending.output_format.value}
+            if pending_research:
+                metadata["pending_research"] = pending.model_dump(mode="json")
+            conversation_store.add_message(current_id, "user", request, metadata=metadata)
             messages = conversation_store.list_messages(current_id)
+            research_assignment = pending.assignment
+            if pending.clarifications:
+                research_assignment += "\nUser clarifications:\n" + "\n".join(
+                    f"- {item}" for item in pending.clarifications
+                )
+            question = clarification_question(
+                settings=settings,
+                subject=pending.subject,
+                assignment=research_assignment,
+                conversation_memory=active_conversation.memory_summary,
+                conversation_history=messages,
+            )
+            if question:
+                conversation_store.add_message(
+                    current_id,
+                    "assistant",
+                    question,
+                    metadata={"pending_research": pending.model_dump(mode="json")},
+                )
+                progress.update(label="Clarification needed.", state="complete")
+                st.rerun()
 
             run = run_research(
                 settings=settings,
-                subject=effective_subject,
-                assignment=assignment.strip(),
-                geography=geography.strip() or None,
-                timeframe=timeframe.strip() or None,
-                audience=audience.strip() or None,
+                subject=pending.subject,
+                assignment=research_assignment,
+                geography=pending.geography,
+                timeframe=pending.timeframe,
+                audience=pending.audience,
                 conversation_memory=active_conversation.memory_summary,
                 conversation_history=messages,
                 on_stage=lambda stage: progress.write(
                     f"Completed: {STAGES.get(stage, stage.replace('_', ' ').title())}"
                 ),
-                output_format=output_format,
+                output_format=pending.output_format,
             )
             answer = format_run_for_chat(run)
             conversation_store.add_message(

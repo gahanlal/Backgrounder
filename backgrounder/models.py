@@ -44,6 +44,16 @@ class ConversationMemory(StrictModel):
     summary: str = Field(max_length=4000)
 
 
+class PendingResearch(StrictModel):
+    subject: str = Field(min_length=1)
+    assignment: str = Field(min_length=1)
+    geography: str | None = None
+    timeframe: str | None = None
+    audience: str | None = None
+    output_format: BackgrounderFormat = BackgrounderFormat.EDITORIAL
+    clarifications: list[str] = Field(default_factory=list)
+
+
 class ResearchSpecification(StrictModel):
     subject: str = Field(min_length=1, max_length=300)
     subject_category: str

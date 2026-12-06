@@ -25,6 +25,7 @@ from backgrounder.models import (
 from backgrounder.workflow import (
     ClaimExtraction,
     ClaimExtractionResult,
+    ClarificationCheck,
     CoverageAssessment,
     CoverageReview,
     CrossSourceConflict,
@@ -40,6 +41,7 @@ from backgrounder.workflow import (
     ResearchWorkflow,
     VerificationAssessment,
     VerificationAssessmentResult,
+    clarification_question,
     diverse_sources,
     numeric_evidence_issues,
     source_quote_segments,
@@ -217,6 +219,24 @@ def setup_workflow(monkeypatch, **llm_options):
     workflow._providers = FakeProviders(sources)
     workflow._retriever = FakeRetriever(sources)
     return workflow, llm
+
+
+def test_clarification_check_retries_empty_questions(monkeypatch):
+    prompts = []
+
+    class Clarifier:
+        def structured(self, instructions, prompt, model_type):
+            assert model_type is ClarificationCheck
+            prompts.append(prompt)
+            return ClarificationCheck(question="  " if len(prompts) == 1 else "Which McCain?")
+
+    monkeypatch.setattr("backgrounder.workflow.GPT4oMini", lambda settings: Clarifier())
+    question = clarification_question(
+        Settings(_env_file=None), "McCain", "details", conversation_memory="Earlier context"
+    )
+    assert question == "Which McCain?"
+    assert "Earlier context" in prompts[0]
+    assert "non-empty" in prompts[1]
 
 
 def test_workflow_researches_gaps_and_exports_evidence(monkeypatch):

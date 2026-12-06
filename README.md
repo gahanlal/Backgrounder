@@ -40,6 +40,10 @@ Streamlit deployments can install dependencies from `requirements.txt`.
 3. Review the draft, sources, claims, and outstanding questions.
 4. Download the completed draft as a Word document.
 
+Choose an editorial backgrounder for detailed reporting context, a media-kit backgrounder for
+a concise press-kit overview, a fact sheet for quick reference, or a timeline for chronological
+events. If the assignment is unclear, the app may ask a question before starting research.
+
 If a draft cannot be completed, the app may save an incomplete research packet instead.
 This packet is not an approved backgrounder.
 

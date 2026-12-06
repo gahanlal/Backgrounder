@@ -38,6 +38,10 @@ def test_new_chat_shows_simple_assignment_form(monkeypatch):
     assert app.selectbox[0].value == BackgrounderFormat.EDITORIAL
     assert app.chat_input[0].disabled
     assert any(item.label == "Research settings (optional)" for item in app.expander)
+    assert any(item.label == "Which backgrounder type should I choose?" for item in app.expander)
+    assert any("detailed reporting context" in item.value for item in app.caption)
+    app.selectbox[0].set_value(BackgrounderFormat.TIMELINE).run()
+    assert any("chronological order" in item.value for item in app.caption)
     app.text_input[0].set_value("Nike").run()
     assert not app.chat_input[0].disabled
 
@@ -106,6 +110,7 @@ def test_followup_receives_only_active_chat_memory(monkeypatch):
         )
 
     monkeypatch.setattr("backgrounder.workflow.run_research", fake_research)
+    monkeypatch.setattr("backgrounder.workflow.clarification_question", lambda **kwargs: None)
     app = AppTest.from_file(APP_PATH, default_timeout=30)
     app.session_state["_editorial_chats"] = state["_editorial_chats"]
     app.session_state["active_conversation_id"] = str(chat.id)
@@ -274,6 +279,7 @@ def test_failed_editorial_review_saves_research_packet_without_overwriting_memor
         draft_failure="Review failed after two revisions.",
     )
     monkeypatch.setattr("backgrounder.workflow.run_research", lambda **kwargs: packet)
+    monkeypatch.setattr("backgrounder.workflow.clarification_question", lambda **kwargs: None)
     app = AppTest.from_file(APP_PATH, default_timeout=30)
     app.session_state["_editorial_chats"] = state["_editorial_chats"]
     app.session_state["active_conversation_id"] = str(chat.id)
@@ -289,3 +295,107 @@ def test_failed_editorial_review_saves_research_packet_without_overwriting_memor
     assert any("no backgrounder was approved" in warning.value for warning in app.warning)
     assert not app.get("download_button")
     assert any(box.label == "Research history" for box in app.selectbox)
+
+
+def test_clarification_is_saved_and_original_request_resumes(monkeypatch):
+    monkeypatch.setattr("backgrounder.config.get_settings", lambda: Settings(_env_file=None))
+    checks = []
+    runs = []
+
+    def clarify(**kwargs):
+        checks.append(kwargs)
+        if len(checks) == 1:
+            return "Do you mean the person or the frozen-food brand?"
+        if len(checks) == 2:
+            return "What aspect should the fact sheet emphasize?"
+        return None
+
+    def research(**kwargs):
+        runs.append(kwargs)
+        return ResearchRun(
+            specification=ResearchSpecification(
+                subject="McCain",
+                subject_category="brand",
+                entity_identity="McCain Foods",
+                objectives=["Details"],
+                research_domains=["Brand"],
+            ),
+            plan=ResearchPlan(research_questions=["What is it?"], search_queries=["McCain Foods"]),
+            backgrounder=Backgrounder(
+                title="McCain",
+                subject="McCain",
+                research_cutoff=date(2026, 1, 1),
+                executive_summary="Summary",
+                sections=[BackgrounderSection(heading="Overview", body="Text")],
+            ),
+            output_format=kwargs["output_format"],
+            memory_summary="McCain Foods",
+        )
+
+    monkeypatch.setattr("backgrounder.workflow.clarification_question", clarify)
+    monkeypatch.setattr("backgrounder.workflow.run_research", research)
+    app = AppTest.from_file(APP_PATH, default_timeout=30).run()
+    app.text_input[0].set_value("McCain").run()
+    app.selectbox[0].set_value(BackgrounderFormat.FACT_SHEET).run()
+    app.text_input[1].set_value("India").run()
+    app.chat_input[0].set_value("details").run()
+
+    assert not app.exception
+    assert not runs
+    assert app.chat_input[0].placeholder == "Answer the clarification question..."
+    assert not app.chat_input[0].disabled
+    assert any("person or the frozen-food brand" in item.value for item in app.markdown)
+    assert app.text_input[0].value == "McCain"
+    assert app.text_input[1].value == "India"
+
+    next(button for button in app.button if button.label == "＋  New chat").click().run()
+    assert app.chat_input[0].disabled
+    next(button for button in app.button if button.label == "McCain — details").click().run()
+    assert app.chat_input[0].placeholder == "Answer the clarification question..."
+    assert app.text_input[1].value == "India"
+
+    app.chat_input[0].set_value("The frozen-food brand").run()
+
+    assert not app.exception
+    assert not runs
+    assert any("What aspect" in item.value for item in app.markdown)
+    app.chat_input[0].set_value("History and ownership").run()
+
+    assert not app.exception
+    assert len(runs) == 1
+    assert runs[0]["subject"] == "McCain"
+    assert runs[0]["assignment"] == (
+        "details\nUser clarifications:\n- The frozen-food brand\n- History and ownership"
+    )
+    assert runs[0]["geography"] == "India"
+    assert runs[0]["output_format"] == BackgrounderFormat.FACT_SHEET
+    assert checks[-1]["assignment"] == runs[0]["assignment"]
+
+
+def test_agent_can_ask_clarification_on_later_turn_without_changing_memory(monkeypatch):
+    monkeypatch.setattr("backgrounder.config.get_settings", lambda: Settings(_env_file=None))
+    state = {}
+    store = ConversationStore(Settings(_env_file=None), state)
+    chat = store.create_conversation("Existing research")
+    store.update_memory(chat.id, "Existing researched context", active_subject="McCain")
+    store.add_message(chat.id, "assistant", "Previous backgrounder")
+    seen = []
+
+    def clarify(**kwargs):
+        seen.append(kwargs)
+        return "Which market should the update cover?"
+
+    monkeypatch.setattr("backgrounder.workflow.clarification_question", clarify)
+    app = AppTest.from_file(APP_PATH, default_timeout=30)
+    app.session_state["_editorial_chats"] = state["_editorial_chats"]
+    app.session_state["active_conversation_id"] = str(chat.id)
+    app.run()
+    app.chat_input[0].set_value("Give me an update").run()
+
+    assert not app.exception
+    assert seen[0]["conversation_memory"] == "Existing researched context"
+    assert any("Which market" in item.value for item in app.markdown)
+    assert store.list_conversations()[0].memory_summary == "Existing researched context"
+    assert store.list_messages(chat.id)[-1].metadata["pending_research"]["assignment"] == (
+        "Give me an update"
+    )
