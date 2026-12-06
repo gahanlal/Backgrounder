@@ -45,7 +45,7 @@ class ConversationMemory(StrictModel):
 
 
 class PendingResearch(StrictModel):
-    subject: str = Field(min_length=1)
+    subject: str | None = Field(min_length=1)
     assignment: str = Field(min_length=1)
     geography: str | None = None
     timeframe: str | None = None

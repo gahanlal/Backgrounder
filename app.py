@@ -23,7 +23,7 @@ from backgrounder.models import (
     PendingResearch,
     ResearchRun,
 )
-from backgrounder.workflow import clarification_question, run_research
+from backgrounder.workflow import clarification_question, identify_research_subject, run_research
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -53,6 +53,14 @@ FORMAT_DESCRIPTIONS = {
     BackgrounderFormat.FACT_SHEET: "Use for a quick reference to key facts and figures.",
     BackgrounderFormat.TIMELINE: "Use to present events in chronological order.",
 }
+
+
+def start_new_chat() -> None:
+    st.session_state["active_conversation_id"] = NEW_CHAT
+    for key in ("research_run", "research_run_conversation_id", "pending_delete_chat_id"):
+        st.session_state.pop(key, None)
+    for name in ("subject", "format", "geography", "timeframe", "audience", "research_request"):
+        st.session_state.pop(f"{name}_{NEW_CHAT}", None)
 
 
 def short_title(title: str, limit: int = 48) -> str:
@@ -163,6 +171,23 @@ def prompt_text(
     if audience:
         lines.append(f"Audience: {audience}")
     return "\n".join(lines)
+
+
+def message_for_chat(message: ConversationMessage) -> str:
+    if message.role != "user":
+        return message.content
+    display_content = message.metadata.get("display_content")
+    if isinstance(display_content, str):
+        return display_content
+    lines = message.content.splitlines()
+    if (
+        len(lines) >= 3
+        and lines[0].startswith("Subject: ")
+        and lines[1].startswith("Format: ")
+        and lines[2].startswith("Assignment: ")
+    ):
+        return "\n".join([lines[2][len("Assignment: ") :], *lines[3:]])
+    return message.content
 
 
 def render_research_review(run: ResearchRun) -> None:
@@ -310,20 +335,76 @@ def render_research_review(run: ResearchRun) -> None:
                                 st.text(passage.text)
 
 
-st.set_page_config(page_title="Editorial Intelligence", layout="wide")
+st.set_page_config(page_title="Backgrounder", layout="wide")
 st.markdown(
     """
     <style>
-    [data-testid="stMainBlockContainer"] { max-width: 860px; padding-top: 4rem; }
+    [data-testid="stMainBlockContainer"] {
+        max-width: 860px;
+        padding-top: 2rem;
+        padding-bottom: 5rem;
+    }
+    [data-testid="stSidebar"] {
+        border-right: 1px solid rgba(128, 128, 128, 0.18);
+    }
     [data-testid="stSidebar"] [data-testid="stButton"] button {
         text-align: left;
         justify-content: flex-start;
+        border-radius: 0.65rem;
     }
     [data-testid="stChatMessage"] {
-        border: 1px solid rgba(128, 128, 128, 0.18);
-        border-radius: 0.8rem;
+        background: transparent;
+        border: 0;
+        padding: 0.75rem 0;
     }
-    [data-testid="stChatMessage"] h1 { font-size: 1.75rem; }
+    [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {
+        background: rgba(128, 128, 128, 0.13);
+        border-radius: 1.15rem 1.15rem 0.3rem 1.15rem;
+        margin-left: auto;
+        max-width: min(85%, 42rem);
+        padding: 0.75rem 1rem;
+        width: fit-content;
+    }
+    [data-testid="stChatMessageAvatarUser"] { display: none; }
+    [data-testid="stChatMessage"] p { line-height: 1.65; }
+    [data-testid="stChatMessage"] h1 { font-size: 1.65rem; }
+    [data-testid="stChatInput"] > div { border-radius: 1.1rem; }
+    .workspace-brand {
+        align-items: center;
+        display: flex;
+        gap: 0.7rem;
+        margin: 0.25rem 0 1.5rem;
+    }
+    .workspace-mark {
+        align-items: center;
+        background: #5b5bd6;
+        border-radius: 0.65rem;
+        color: white;
+        display: inline-flex;
+        font-size: 1rem;
+        font-weight: 700;
+        height: 2.2rem;
+        justify-content: center;
+        width: 2.2rem;
+    }
+    .workspace-name { font-size: 1rem; font-weight: 700; }
+    .workspace-description { font-size: 0.75rem; opacity: 0.65; }
+    .chat-welcome {
+        margin: 0 auto;
+        max-width: 38rem;
+        padding: 13vh 1rem 5vh;
+        text-align: center;
+    }
+    .chat-welcome h1 { font-size: clamp(1.8rem, 4vw, 2.4rem); margin: 1.25rem 0 0.5rem; }
+    .chat-welcome p { line-height: 1.6; opacity: 0.7; }
+    .chat-example { font-size: 0.9rem; margin-top: 1.5rem; }
+    @media (max-width: 600px) {
+        [data-testid="stMainBlockContainer"] { padding-top: 1rem; }
+        [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {
+            max-width: 92%;
+        }
+        .chat-welcome { padding-top: 8vh; }
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -343,16 +424,21 @@ if "active_conversation_id" not in st.session_state:
     )
 
 with st.sidebar:
-    st.markdown("### Editorial Intelligence")
-    st.caption("YOUR RESEARCH WORKSPACE")
+    st.markdown(
+        """
+        <div class="workspace-brand">
+            <span class="workspace-mark">B</span>
+            <div><div class="workspace-name">Backgrounder</div>
+            <div class="workspace-description">Research workspace</div></div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
     if st.button("＋  New chat", use_container_width=True, type="primary"):
-        st.session_state["active_conversation_id"] = NEW_CHAT
-        st.session_state.pop("research_run", None)
-        st.session_state.pop("pending_delete_chat_id", None)
-        st.session_state.pop(f"format_{NEW_CHAT}", None)
+        start_new_chat()
         st.rerun()
 
-    st.markdown("**Conversations**")
+    st.caption("RECENT CONVERSATIONS")
     if not conversation_store.persistent:
         st.info("Chat history is temporary until Supabase persistence is configured.")
     if not conversations:
@@ -393,11 +479,7 @@ with st.sidebar:
                 except (APIError, RuntimeError, ValueError) as exc:
                     st.error(f"Could not delete chat: {exc}")
                 else:
-                    st.session_state["active_conversation_id"] = NEW_CHAT
-                    st.session_state.pop("pending_delete_chat_id", None)
-                    st.session_state.pop("research_run", None)
-                    st.session_state.pop("research_run_conversation_id", None)
-                    st.session_state.pop(f"format_{NEW_CHAT}", None)
+                    start_new_chat()
                     st.rerun()
             if cancel.button("Cancel", key="cancel_delete_chat"):
                 st.session_state.pop("pending_delete_chat_id", None)
@@ -431,34 +513,7 @@ if memory_warning and memory_warning["conversation_id"] == active_id_value:
     st.warning(memory_warning["message"])
     st.session_state.pop("memory_warning", None)
 
-if active_conversation:
-    st.caption("RESEARCH CHAT")
-    st.title(active_conversation.active_subject or short_title(active_conversation.title, 64))
-    st.caption("Your conversation and research context stay together in this chat.")
-    with st.expander("Chat memory"):
-        st.write(
-            active_conversation.memory_summary or "Memory will build as you research in this chat."
-        )
-else:
-    st.caption("YOUR RESEARCH WORKSPACE")
-    st.title("Start a new backgrounder")
-    st.write("Tell us the subject and what you need to know.")
-    st.caption("Each chat keeps its own research context for follow-up requests.")
-
-subject = st.text_input(
-    "Subject",
-    value=(
-        pending_research.subject
-        if pending_research
-        else (active_conversation.active_subject or "")
-        if active_conversation
-        else ""
-    ),
-    placeholder="e.g. Nike",
-    help="For follow-ups, leave this unchanged to keep the current subject.",
-    key=f"subject_{active_id_value}",
-    disabled=pending_research is not None,
-)
+subject_key = f"subject_{active_id_value}"
 format_options = list(BackgrounderFormat)
 last_format = next(
     (
@@ -469,54 +524,165 @@ last_format = next(
     BackgrounderFormat.EDITORIAL,
 )
 format_key = f"format_{active_id_value}"
-selected_format = BackgrounderFormat(st.session_state.get(format_key, last_format))
-st.write("Backgrounder type")
-with st.popover(
-    selected_format.value,
-    help="Choose the intended format for this request. All results require editorial review.",
-    disabled=pending_research is not None,
-    use_container_width=True,
-):
+geography_key = f"geography_{active_id_value}"
+timeframe_key = f"timeframe_{active_id_value}"
+audience_key = f"audience_{active_id_value}"
+subject_default = (active_conversation.active_subject or "") if active_conversation else ""
+if pending_research:
+    st.session_state[subject_key] = pending_research.subject or ""
+    st.session_state[format_key] = pending_research.output_format
+    st.session_state[geography_key] = pending_research.geography or ""
+    st.session_state[timeframe_key] = pending_research.timeframe or ""
+    st.session_state[audience_key] = pending_research.audience or ""
+    subject_default = ""
+elif subject_default and st.session_state.get(subject_key) == "":
+    st.session_state[subject_key] = subject_default
+    subject_default = ""
+
+saved_runs = [
+    message
+    for message in reversed(messages)
+    if message.role == "assistant" and "research_run" in message.metadata
+]
+session_run = (
+    st.session_state.get("research_run")
+    if active_id_value != NEW_CHAT
+    and st.session_state.get("research_run_conversation_id") == active_id_value
+    else None
+)
+has_research = bool(saved_runs) or session_run is not None
+column_widths = [4, 1.4]
+if active_conversation:
+    column_widths.append(1)
+if has_research:
+    column_widths.append(1.3)
+header_columns = st.columns(column_widths, vertical_alignment="center")
+with header_columns[0]:
+    if active_conversation:
+        st.subheader(
+            (pending_research.subject if pending_research else None)
+            or active_conversation.active_subject
+            or short_title(active_conversation.title, 64)
+        )
+    else:
+        st.markdown("**Backgrounder**")
+
+with header_columns[1], st.popover("Research settings", use_container_width=True):
+    st.caption("Optional. Name the subject in your message or change it here.")
+    subject = st.text_input(
+        "Subject",
+        value=subject_default,
+        placeholder="e.g. Nike",
+        help="Set a subject explicitly or leave this blank to identify it from your request.",
+        key=subject_key,
+        disabled=pending_research is not None,
+    )
     output_format = st.radio(
         "Backgrounder type",
         options=format_options,
-        index=format_options.index(last_format),
+        index=0 if pending_research else format_options.index(last_format),
         format_func=lambda value: value.value,
         captions=[FORMAT_DESCRIPTIONS[value] for value in format_options],
         key=format_key,
-        label_visibility="collapsed",
         disabled=pending_research is not None,
     )
-with st.expander("Research settings (optional)"):
     geography = st.text_input(
         "Geography (optional)",
-        value=(pending_research.geography or "") if pending_research else "",
-        key=f"geography_{active_id_value}",
+        key=geography_key,
         disabled=bool(pending_research),
     )
     timeframe = st.text_input(
         "Research period (optional)",
-        value=(pending_research.timeframe or "") if pending_research else "",
-        key=f"timeframe_{active_id_value}",
+        key=timeframe_key,
         disabled=bool(pending_research),
     )
     audience = st.text_input(
         "Audience (optional)",
-        value=(pending_research.audience or "") if pending_research else "Media professionals",
-        key=f"audience_{active_id_value}",
+        value="" if pending_research else "Media professionals",
+        key=audience_key,
         disabled=bool(pending_research),
+    )
+
+next_header_column = 2
+if active_conversation:
+    with header_columns[next_header_column], st.popover("Memory", use_container_width=True):
+        st.caption("Context saved for this conversation, not evidence.")
+        st.write(
+            active_conversation.memory_summary or "Memory will build as you research in this chat."
+        )
+    next_header_column += 1
+
+research_error: str | None = None
+if has_research:
+    with (
+        header_columns[next_header_column],
+        st.popover("Research review", use_container_width=True),
+    ):
+        run: ResearchRun | None = None
+        if saved_runs:
+            selected_run = st.selectbox(
+                "Research history",
+                options=saved_runs,
+                format_func=lambda message: message.created_at.astimezone(UTC).strftime(
+                    "Research run · %Y-%m-%d %H:%M UTC"
+                ),
+                key=f"history_{active_id_value}_{saved_runs[0].id}",
+            )
+            try:
+                if selected_run.metadata.get("research_run_version") != 1:
+                    raise ValueError("This research run uses an unsupported saved format.")
+                run = ResearchRun.model_validate(selected_run.metadata["research_run"])
+            except (ValidationError, ValueError) as exc:
+                research_error = f"Could not load the saved research: {exc}"
+        else:
+            run = session_run
+        if run is not None:
+            cited_count = (
+                len(cited_source_numbers(run.backgrounder, run.claims, run.sources))
+                if run.backgrounder
+                else 0
+            )
+            st.caption(
+                f"{len(run.sources)} retrieved sources · {cited_count} cited sources · "
+                f"{len(run.claims)} assessed claims"
+            )
+            if run.backgrounder is None:
+                st.warning("Incomplete research packet: no backgrounder was approved.")
+            else:
+                st.download_button(
+                    "Download latest backgrounder as DOCX",
+                    data=build_docx(run),
+                    file_name="backgrounder.docx",
+                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+            render_research_review(run)
+
+if research_error:
+    st.error(research_error)
+
+if not messages:
+    st.markdown(
+        """
+        <div class="chat-welcome">
+            <span class="workspace-mark">B</span>
+            <h1>What are you researching?</h1>
+            <p>Describe the subject and the backgrounder you need. I'll help you research it.</p>
+            <p class="chat-example">Try: “Build a backgrounder on Nike's history in India.”</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
 
 for message in messages:
     with st.chat_message(message.role):
-        if message.role == "user":
-            st.text(message.content)
-        else:
-            st.markdown(message.content)
+        st.markdown(message_for_chat(message))
 
-has_subject = bool(subject.strip() or (active_conversation and active_conversation.active_subject))
-if not has_subject:
-    st.caption("Enter a subject above to start researching.")
+if pending_research:
+    effective_subject = pending_research.subject
+else:
+    effective_subject = subject.strip() or (
+        active_conversation.active_subject if active_conversation else None
+    )
 
 assignment = st.chat_input(
     (
@@ -524,181 +690,161 @@ assignment = st.chat_input(
         if pending_research
         else "Ask a follow-up about this subject..."
         if active_conversation
-        else "Describe the backgrounder you need..."
+        else "Message Backgrounder..."
     ),
     key=f"research_request_{active_id_value}",
-    disabled=not has_subject,
 )
 
 if assignment:
-    effective_subject = subject.strip() or (
-        active_conversation.active_subject if active_conversation else None
-    )
-    if not effective_subject or not assignment.strip():
-        st.error("Enter a subject and research request to start a chat.")
+    if not assignment.strip():
+        st.error("Enter a research request to start a chat.")
     else:
-        progress = st.status("Research in progress", expanded=True)
-        try:
-            if active_conversation is None:
-                active_conversation = conversation_store.create_conversation(
-                    make_conversation_title(effective_subject, assignment)
-                )
-                st.session_state["active_conversation_id"] = str(active_conversation.id)
+        with st.chat_message("user"):
+            st.markdown(assignment.strip())
+        with st.chat_message("assistant"):
+            progress = st.status("Research in progress", expanded=True)
+            try:
+                if active_conversation is None:
+                    active_conversation = conversation_store.create_conversation(
+                        make_conversation_title(effective_subject or "", assignment)
+                    )
+                    st.session_state["active_conversation_id"] = str(active_conversation.id)
 
-            current_id = active_conversation.id
-            if pending_research:
-                pending = pending_research.model_copy(
-                    update={
-                        "clarifications": [*pending_research.clarifications, assignment.strip()]
-                    }
+                current_id = active_conversation.id
+                if pending_research:
+                    pending = pending_research.model_copy(
+                        update={
+                            "clarifications": [*pending_research.clarifications, assignment.strip()]
+                        }
+                    )
+                    request = assignment.strip()
+                else:
+                    pending = PendingResearch(
+                        subject=effective_subject,
+                        assignment=assignment.strip(),
+                        geography=geography.strip() or None,
+                        timeframe=timeframe.strip() or None,
+                        audience=audience.strip() or None,
+                        output_format=output_format,
+                    )
+                    request = (
+                        prompt_text(
+                            pending.subject,
+                            pending.assignment,
+                            pending.geography,
+                            pending.timeframe,
+                            pending.audience,
+                            pending.output_format,
+                        )
+                        if pending.subject
+                        else assignment.strip()
+                    )
+                metadata: dict[str, object] = {
+                    "output_format": pending.output_format.value,
+                    "display_content": assignment.strip(),
+                    "pending_research": pending.model_dump(mode="json"),
+                }
+                conversation_store.add_message(current_id, "user", request, metadata=metadata)
+                messages = conversation_store.list_messages(current_id)
+                if pending.subject is None:
+                    identified_subject = identify_research_subject(
+                        settings=settings,
+                        assignment=pending.assignment,
+                        clarifications=pending.clarifications,
+                    )
+                    if identified_subject is None:
+                        conversation_store.add_message(
+                            current_id,
+                            "assistant",
+                            "What subject would you like me to research?",
+                            metadata={"pending_research": pending.model_dump(mode="json")},
+                        )
+                        progress.update(label="Clarification needed.", state="complete")
+                        st.rerun()
+                    pending = pending.model_copy(update={"subject": identified_subject})
+
+                research_subject = pending.subject
+                if research_subject is None:
+                    raise ValueError("A research subject could not be determined.")
+                research_assignment = pending.assignment
+                if pending.clarifications:
+                    research_assignment += "\nUser clarifications:\n" + "\n".join(
+                        f"- {item}" for item in pending.clarifications
+                    )
+                question = clarification_question(
+                    settings=settings,
+                    subject=research_subject,
+                    assignment=research_assignment,
+                    conversation_memory=active_conversation.memory_summary,
+                    conversation_history=messages,
                 )
-                request = assignment.strip()
-            else:
-                pending = PendingResearch(
-                    subject=effective_subject,
-                    assignment=assignment.strip(),
-                    geography=geography.strip() or None,
-                    timeframe=timeframe.strip() or None,
-                    audience=audience.strip() or None,
-                    output_format=output_format,
+                if question:
+                    conversation_store.add_message(
+                        current_id,
+                        "assistant",
+                        question,
+                        metadata={"pending_research": pending.model_dump(mode="json")},
+                    )
+                    progress.update(label="Clarification needed.", state="complete")
+                    st.rerun()
+
+                run = run_research(
+                    settings=settings,
+                    subject=research_subject,
+                    assignment=research_assignment,
+                    geography=pending.geography,
+                    timeframe=pending.timeframe,
+                    audience=pending.audience,
+                    conversation_memory=active_conversation.memory_summary,
+                    conversation_history=messages,
+                    on_stage=lambda stage: progress.write(
+                        f"Completed: {STAGES.get(stage, stage.replace('_', ' ').title())}"
+                    ),
+                    output_format=pending.output_format,
                 )
-                request = prompt_text(
-                    pending.subject,
-                    pending.assignment,
-                    pending.geography,
-                    pending.timeframe,
-                    pending.audience,
-                    pending.output_format,
-                )
-            metadata: dict[str, object] = {"output_format": pending.output_format.value}
-            if pending_research:
-                metadata["pending_research"] = pending.model_dump(mode="json")
-            conversation_store.add_message(current_id, "user", request, metadata=metadata)
-            messages = conversation_store.list_messages(current_id)
-            research_assignment = pending.assignment
-            if pending.clarifications:
-                research_assignment += "\nUser clarifications:\n" + "\n".join(
-                    f"- {item}" for item in pending.clarifications
-                )
-            question = clarification_question(
-                settings=settings,
-                subject=pending.subject,
-                assignment=research_assignment,
-                conversation_memory=active_conversation.memory_summary,
-                conversation_history=messages,
-            )
-            if question:
+                answer = format_run_for_chat(run)
                 conversation_store.add_message(
                     current_id,
                     "assistant",
-                    question,
-                    metadata={"pending_research": pending.model_dump(mode="json")},
+                    answer,
+                    metadata={
+                        "research_run_version": 1,
+                        "research_run": run.model_dump(mode="json"),
+                    },
                 )
-                progress.update(label="Clarification needed.", state="complete")
+                if run.backgrounder is not None or not active_conversation.active_subject:
+                    try:
+                        conversation_store.update_memory(
+                            current_id,
+                            run.memory_summary
+                            if run.backgrounder
+                            else active_conversation.memory_summary,
+                            active_subject=run.specification.subject
+                            if run.backgrounder
+                            else research_subject,
+                        )
+                    except (APIError, RuntimeError, ValueError) as exc:
+                        st.session_state["memory_warning"] = {
+                            "conversation_id": str(current_id),
+                            "message": (
+                                f"Research was saved, but chat memory could not be updated: {exc}. "
+                                "Later follow-ups may use older memory."
+                            ),
+                        }
+                st.session_state["research_run"] = run
+                st.session_state["research_run_conversation_id"] = str(current_id)
+                progress.update(
+                    label=(
+                        "Research workflow completed."
+                        if run.backgrounder
+                        else "Incomplete research packet saved; no backgrounder produced."
+                    ),
+                    state="complete" if run.backgrounder else "error",
+                )
                 st.rerun()
-
-            run = run_research(
-                settings=settings,
-                subject=pending.subject,
-                assignment=research_assignment,
-                geography=pending.geography,
-                timeframe=pending.timeframe,
-                audience=pending.audience,
-                conversation_memory=active_conversation.memory_summary,
-                conversation_history=messages,
-                on_stage=lambda stage: progress.write(
-                    f"Completed: {STAGES.get(stage, stage.replace('_', ' ').title())}"
-                ),
-                output_format=pending.output_format,
-            )
-            answer = format_run_for_chat(run)
-            conversation_store.add_message(
-                current_id,
-                "assistant",
-                answer,
-                metadata={"research_run_version": 1, "research_run": run.model_dump(mode="json")},
-            )
-            if run.backgrounder is not None or not active_conversation.active_subject:
-                try:
-                    conversation_store.update_memory(
-                        current_id,
-                        run.memory_summary
-                        if run.backgrounder
-                        else active_conversation.memory_summary,
-                        active_subject=run.specification.subject
-                        if run.backgrounder
-                        else effective_subject,
-                    )
-                except (APIError, RuntimeError, ValueError) as exc:
-                    st.session_state["memory_warning"] = {
-                        "conversation_id": str(current_id),
-                        "message": (
-                            f"Research was saved, but chat memory could not be updated: {exc}. "
-                            "Later follow-ups may use older memory."
-                        ),
-                    }
-            st.session_state["research_run"] = run
-            st.session_state["research_run_conversation_id"] = str(current_id)
-            progress.update(
-                label=(
-                    "Research workflow completed."
-                    if run.backgrounder
-                    else "Incomplete research packet saved; no backgrounder produced."
-                ),
-                state="complete" if run.backgrounder else "error",
-            )
-            st.rerun()
-        except LLMConfigurationError as exc:
-            progress.update(label="Research could not start.", state="error")
-            st.error(str(exc))
-        except (APIError, OpenAIError, ValidationError, RuntimeError, ValueError) as exc:
-            progress.update(label="Research workflow failed.", state="error")
-            st.error(f"Research failed: {exc}")
-
-saved_runs = [
-    message
-    for message in reversed(messages)
-    if message.role == "assistant" and "research_run" in message.metadata
-]
-run: ResearchRun | None = None
-if saved_runs:
-    selected_run = st.selectbox(
-        "Research history",
-        options=saved_runs,
-        format_func=lambda message: message.created_at.astimezone(UTC).strftime(
-            "Research run · %Y-%m-%d %H:%M UTC"
-        ),
-        key=f"history_{active_id_value}_{saved_runs[0].id}",
-    )
-    try:
-        if selected_run.metadata.get("research_run_version") != 1:
-            raise ValueError("This research run uses an unsupported saved format.")
-        run = ResearchRun.model_validate(selected_run.metadata["research_run"])
-    except (ValidationError, ValueError) as exc:
-        st.error(f"Could not load the saved research: {exc}")
-elif (
-    active_id_value != NEW_CHAT
-    and st.session_state.get("research_run_conversation_id") == active_id_value
-):
-    run = st.session_state.get("research_run")
-if run is not None:
-    st.divider()
-    cited_count = (
-        len(cited_source_numbers(run.backgrounder, run.claims, run.sources))
-        if run.backgrounder
-        else 0
-    )
-    st.caption(
-        f"{len(run.sources)} retrieved sources · {cited_count} cited sources · "
-        f"{len(run.claims)} assessed claims"
-    )
-    render_research_review(run)
-    if run.backgrounder is None:
-        st.warning("Incomplete research packet: no backgrounder was approved.")
-    else:
-        st.download_button(
-            "Download latest backgrounder as DOCX",
-            data=build_docx(run),
-            file_name="backgrounder.docx",
-            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        )
+            except LLMConfigurationError as exc:
+                progress.update(label="Research could not start.", state="error")
+                st.error(str(exc))
+            except (APIError, OpenAIError, ValidationError, RuntimeError, ValueError) as exc:
+                progress.update(label="Research workflow failed.", state="error")
+                st.error(f"Research failed: {exc}")

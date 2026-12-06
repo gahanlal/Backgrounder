@@ -3,8 +3,9 @@
 Backgrounder is an AI-assisted research workspace for creating source-linked backgrounders,
 fact sheets, timelines, and media-kit briefs.
 
-Enter a subject and an assignment to start researching. You can create separate chats, ask
-follow-up questions, review the supporting sources, and download completed drafts as Word files.
+Describe your subject and assignment in the chat to start researching. You can create separate
+chats, ask follow-up questions, review the supporting sources, and download completed drafts as
+Word files.
 
 ## Getting started
 
@@ -35,14 +36,19 @@ Streamlit deployments can install dependencies from `requirements.txt`.
 
 ## Using Backgrounder
 
-1. Enter a subject and choose a backgrounder type.
-2. Describe the research you need in the chat.
-3. Review the draft, sources, claims, and outstanding questions.
-4. Download the completed draft as a Word document.
+1. Describe the subject and research you need in the chat.
+2. Optionally use **Research settings** to set the subject, backgrounder type, geography,
+   research period, or audience explicitly.
+3. Answer any clarification questions in the same chat.
+4. Open **Research review** to inspect sources, claims, and outstanding questions, or download
+   a completed draft as a Word document.
 
 Choose an editorial backgrounder for detailed reporting context, a media-kit backgrounder for
 a concise press-kit overview, a fact sheet for quick reference, or a timeline for chronological
-events. If the assignment is unclear, the app may ask a question before starting research.
+events. When no subject is set explicitly, the configured model identifies it from the message;
+if none is identified, the app asks for one. The app may also ask other questions if the
+assignment is unclear. Review the identified subject in **Research settings** and correct it
+when necessary.
 
 The workflow searches each planned question in order, records its query and result count, and
 continues after an empty result. It checks coverage against numbered, supported, source-linked
@@ -94,7 +100,9 @@ workflow. These are roles in a workflow, not separate people or independent fact
 flowchart TD
     User["User: subject, assignment and follow-ups"] --> Chat["Streamlit chat"]
     Store["Chat history and per-chat memory<br/>(Supabase if configured)"] <--> Chat
-    Chat --> Clarify["Clarification check using conversation context"]
+    Chat --> Identify["Identify subject from message if not set"]
+    Identify -->|Needs a subject| User
+    Identify --> Clarify["Clarification check using conversation context"]
     Clarify -->|Needs clarification| User
     Clarify -->|Ready to research| Spec["Understand assignment and build research plan"]
 

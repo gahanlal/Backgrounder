@@ -2,6 +2,7 @@ from datetime import date
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
 from streamlit.testing.v1 import AppTest
 
 from backgrounder.chat_store import ConversationStore
@@ -13,6 +14,7 @@ from backgrounder.models import (
     Claim,
     EvidenceParagraph,
     Passage,
+    PendingResearch,
     QuestionCoverage,
     ResearchPlan,
     ResearchRun,
@@ -26,21 +28,45 @@ from backgrounder.models import (
 APP_PATH = Path(__file__).resolve().parent.parent / "app.py"
 
 
-def test_new_chat_shows_simple_assignment_form(monkeypatch):
+def completed_research(**kwargs):
+    subject = kwargs["subject"]
+    return ResearchRun(
+        specification=ResearchSpecification(
+            subject=subject,
+            subject_category="brand",
+            entity_identity=subject,
+            objectives=["Context"],
+            research_domains=["History"],
+        ),
+        plan=ResearchPlan(research_questions=["What is the history?"]),
+        backgrounder=Backgrounder(
+            title=subject,
+            subject=subject,
+            research_cutoff=date(2026, 1, 1),
+            executive_summary="Summary",
+            sections=[BackgrounderSection(heading="Overview", body="Text")],
+        ),
+        output_format=kwargs["output_format"],
+        memory_summary=f"{subject} history",
+    )
+
+
+def test_new_chat_is_ready_to_type_with_optional_settings(monkeypatch):
     monkeypatch.setattr("backgrounder.config.get_settings", lambda: Settings(_env_file=None))
     app = AppTest.from_file(APP_PATH, default_timeout=30).run()
 
     assert not app.exception
-    assert [item.label for item in app.text_input] == [
+    settings_popover = app.get("popover")[0]
+    assert [item.label for item in settings_popover.get("text_input")] == [
         "Subject",
         "Geography (optional)",
         "Research period (optional)",
         "Audience (optional)",
     ]
-    assert app.chat_input[0].placeholder == "Describe the backgrounder you need..."
+    assert app.chat_input[0].placeholder == "Message Backgrounder..."
     assert app.radio[0].value == BackgrounderFormat.EDITORIAL
-    assert app.chat_input[0].disabled
-    assert any(item.label == "Research settings (optional)" for item in app.expander)
+    assert not app.chat_input[0].disabled
+    assert any("What are you researching?" in item.value for item in app.markdown)
     assert app.radio[0].options == [
         "Editorial backgrounder",
         "Media-kit backgrounder",
@@ -57,6 +83,94 @@ def test_new_chat_shows_simple_assignment_form(monkeypatch):
     assert app.radio[0].value == BackgrounderFormat.TIMELINE
     app.text_input[0].set_value("Nike").run()
     assert not app.chat_input[0].disabled
+    next(button for button in app.button if button.label == "＋  New chat").click().run()
+    assert app.text_input[0].value == ""
+    assert app.radio[0].value == BackgrounderFormat.EDITORIAL
+    assert not app.chat_input[0].disabled
+
+
+def test_new_chat_researches_a_subject_named_in_the_message(monkeypatch):
+    monkeypatch.setattr("backgrounder.config.get_settings", lambda: Settings(_env_file=None))
+    state = {}
+    store = ConversationStore(Settings(_env_file=None), state)
+    identified = []
+    runs = []
+
+    def identify(**kwargs):
+        identified.append(kwargs)
+        return "Nike"
+
+    def research(**kwargs):
+        runs.append(kwargs)
+        return completed_research(**kwargs)
+
+    monkeypatch.setattr("backgrounder.workflow.identify_research_subject", identify)
+    monkeypatch.setattr("backgrounder.workflow.clarification_question", lambda **kwargs: None)
+    monkeypatch.setattr("backgrounder.workflow.run_research", research)
+    app = AppTest.from_file(APP_PATH, default_timeout=30)
+    app.session_state["_editorial_chats"] = state["_editorial_chats"]
+    app.run()
+    request = "Build a backgrounder on Nike's history in India."
+    app.chat_input[0].set_value(request).run()
+
+    assert not app.exception
+    assert identified[0]["assignment"] == request
+    assert identified[0]["clarifications"] == []
+    assert runs[0]["subject"] == "Nike"
+    assert runs[0]["assignment"] == request
+    assert request in [item.value for item in app.markdown]
+    chat = store.list_conversations()[0]
+    assert chat.active_subject == "Nike"
+    assert store.list_messages(chat.id)[0].metadata["display_content"] == request
+    assert any(popover.get("selectbox") for popover in app.get("popover"))
+    assert app.get("download_button")
+
+
+def test_missing_subject_can_be_answered_after_switching_chats(monkeypatch):
+    monkeypatch.setattr("backgrounder.config.get_settings", lambda: Settings(_env_file=None))
+    state = {}
+    store = ConversationStore(Settings(_env_file=None), state)
+    runs = []
+
+    def identify(**kwargs):
+        return "Nike" if "Nike" in kwargs["clarifications"] else None
+
+    def research(**kwargs):
+        runs.append(kwargs)
+        return completed_research(**kwargs)
+
+    monkeypatch.setattr("backgrounder.workflow.identify_research_subject", identify)
+    monkeypatch.setattr("backgrounder.workflow.clarification_question", lambda **kwargs: None)
+    monkeypatch.setattr("backgrounder.workflow.run_research", research)
+    app = AppTest.from_file(APP_PATH, default_timeout=30)
+    app.session_state["_editorial_chats"] = state["_editorial_chats"]
+    app.run()
+    app.radio[0].set_value(BackgrounderFormat.FACT_SHEET).run()
+    app.text_input[1].set_value("India").run()
+    request = "Create a short backgrounder."
+    app.chat_input[0].set_value(request).run()
+
+    assert not app.exception
+    assert not runs
+    assert any("What subject would you like" in item.value for item in app.markdown)
+    assert not app.chat_input[0].disabled
+    chat = store.list_conversations()[0]
+    assert store.list_messages(chat.id)[-1].metadata["pending_research"]["subject"] is None
+
+    next(button for button in app.button if button.label == "＋  New chat").click().run()
+    next(button for button in app.button if button.label == request).click().run()
+    assert app.radio[0].value == BackgrounderFormat.FACT_SHEET
+    assert app.text_input[1].value == "India"
+    assert not app.chat_input[0].disabled
+    app.chat_input[0].set_value("Nike").run()
+
+    assert not app.exception
+    assert runs[0]["subject"] == "Nike"
+    assert runs[0]["assignment"] == f"{request}\nUser clarifications:\n- Nike"
+    assert runs[0]["geography"] == "India"
+    assert runs[0]["output_format"] == BackgrounderFormat.FACT_SHEET
+    assert store.get_conversation(chat.id).active_subject == "Nike"
+    assert app.text_input[0].value == "Nike"
 
 
 def test_switching_chats_keeps_subject_and_history_separate(monkeypatch):
@@ -70,7 +184,10 @@ def test_switching_chats_keeps_subject_and_history_separate(monkeypatch):
     )
     store.update_memory(first.id, "Nike scope", active_subject="Nike")
     store.add_message(
-        second.id, "user", "Second chat request", metadata={"output_format": "Fact sheet"}
+        second.id,
+        "user",
+        "Subject: Adidas\nFormat: Fact sheet\nAssignment: Second chat request",
+        metadata={"output_format": "Fact sheet"},
     )
     store.update_memory(second.id, "Adidas scope", active_subject="Adidas")
 
@@ -87,7 +204,7 @@ def test_switching_chats_keeps_subject_and_history_separate(monkeypatch):
     assert not app.exception
     assert app.text_input[0].value == "Adidas"
     assert app.radio[0].value == BackgrounderFormat.FACT_SHEET
-    rendered = [element.value for element in app.text]
+    rendered = [element.value for element in app.markdown]
     assert "Second chat request" in rendered
     assert "First chat request" not in rendered
 
@@ -482,7 +599,7 @@ def test_clarification_is_saved_and_original_request_resumes(monkeypatch):
     assert app.text_input[1].value == "India"
 
     next(button for button in app.button if button.label == "＋  New chat").click().run()
-    assert app.chat_input[0].disabled
+    assert not app.chat_input[0].disabled
     next(button for button in app.button if button.label == "McCain — details").click().run()
     assert app.chat_input[0].placeholder == "Answer the clarification question..."
     assert app.text_input[1].value == "India"
@@ -503,6 +620,88 @@ def test_clarification_is_saved_and_original_request_resumes(monkeypatch):
     assert runs[0]["geography"] == "India"
     assert runs[0]["output_format"] == BackgrounderFormat.FACT_SHEET
     assert checks[-1]["assignment"] == runs[0]["assignment"]
+
+
+@pytest.mark.parametrize(("stale_subject", "previous_subject"), [("", None), ("Adidas", "Adidas")])
+def test_clarification_uses_pending_subject_when_widget_state_is_stale(
+    monkeypatch, stale_subject, previous_subject
+):
+    monkeypatch.setattr("backgrounder.config.get_settings", lambda: Settings(_env_file=None))
+    state = {}
+    store = ConversationStore(Settings(_env_file=None), state)
+    chat = store.create_conversation("Nike research")
+    if previous_subject:
+        store.update_memory(chat.id, "Previous research", active_subject=previous_subject)
+    pending = PendingResearch(subject="Nike", assignment="Explain the history")
+    store.add_message(chat.id, "user", "Explain the history")
+    store.add_message(
+        chat.id,
+        "assistant",
+        "Which region?",
+        metadata={"pending_research": pending.model_dump(mode="json")},
+    )
+    checks = []
+    runs = []
+
+    def clarify(**kwargs):
+        checks.append(kwargs)
+        return "Which period?" if len(checks) == 1 else None
+
+    def research(**kwargs):
+        runs.append(kwargs)
+        return ResearchRun(
+            specification=ResearchSpecification(
+                subject="Nike",
+                subject_category="brand",
+                entity_identity="Nike",
+                objectives=["History"],
+                research_domains=["History"],
+            ),
+            plan=ResearchPlan(research_questions=["What is the history?"]),
+            backgrounder=Backgrounder(
+                title="Nike",
+                subject="Nike",
+                research_cutoff=date(2026, 1, 1),
+                executive_summary="Summary",
+                sections=[BackgrounderSection(heading="Overview", body="Text")],
+            ),
+            output_format=kwargs["output_format"],
+            memory_summary="Nike history",
+        )
+
+    monkeypatch.setattr("backgrounder.workflow.clarification_question", clarify)
+    monkeypatch.setattr("backgrounder.workflow.run_research", research)
+    app = AppTest.from_file(APP_PATH, default_timeout=30)
+    app.session_state["_editorial_chats"] = state["_editorial_chats"]
+    app.session_state["active_conversation_id"] = str(chat.id)
+    app.session_state[f"subject_{chat.id}"] = stale_subject
+    app.run()
+
+    assert not app.exception
+    assert not app.chat_input[0].disabled
+    assert app.text_input[0].value == "Nike"
+    assert not any(
+        item.value == "Enter a subject above to start researching." for item in app.caption
+    )
+
+    app.chat_input[0].set_value("India").run()
+
+    assert not app.exception
+    assert checks[0]["subject"] == "Nike"
+    assert checks[0]["assignment"] == "Explain the history\nUser clarifications:\n- India"
+    assert store.list_messages(chat.id)[-1].metadata["pending_research"]["clarifications"] == [
+        "India"
+    ]
+
+    app.chat_input[0].set_value("Recent history").run()
+
+    assert not app.exception
+    assert len(runs) == 1
+    assert runs[0]["subject"] == "Nike"
+    assert runs[0]["assignment"] == (
+        "Explain the history\nUser clarifications:\n- India\n- Recent history"
+    )
+    assert store.get_conversation(chat.id).active_subject == "Nike"
 
 
 def test_agent_can_ask_clarification_on_later_turn_without_changing_memory(monkeypatch):

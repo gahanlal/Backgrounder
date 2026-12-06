@@ -44,6 +44,7 @@ from backgrounder.workflow import (
     DraftSummary,
     EditorialOutline,
     EditorialReview,
+    IdentifiedSubject,
     NarrativeAssessment,
     NarrativeParagraph,
     NarrativeReview,
@@ -60,6 +61,7 @@ from backgrounder.workflow import (
     clarification_question,
     diverse_sources,
     event_period_key,
+    identify_research_subject,
     numeric_evidence_issues,
     paragraph_event_key,
     select_question_passages,
@@ -318,6 +320,42 @@ def test_clarification_check_retries_empty_questions(monkeypatch):
     assert question == "Which McCain?"
     assert "Earlier context" in prompts[0]
     assert "non-empty" in prompts[1]
+
+
+def test_subject_identification_uses_request_and_answers_and_retries_empty(monkeypatch):
+    prompts = []
+
+    class Identifier:
+        def structured(self, instructions, prompt, model_type):
+            assert model_type is IdentifiedSubject
+            prompts.append(prompt)
+            return IdentifiedSubject(subject="  " if len(prompts) == 1 else "  Nike  ")
+
+    monkeypatch.setattr("backgrounder.workflow.GPT4oMini", lambda settings: Identifier())
+    subject = identify_research_subject(Settings(_env_file=None), "Create a backgrounder", ["Nike"])
+    assert subject == "Nike"
+    assert "Create a backgrounder" in prompts[0]
+    assert "- Nike" in prompts[0]
+    assert "non-empty" in prompts[1]
+
+
+def test_subject_identification_does_not_guess_when_the_subject_is_missing(monkeypatch):
+    class Identifier:
+        def structured(self, instructions, prompt, model_type):
+            return IdentifiedSubject(subject=None)
+
+    monkeypatch.setattr("backgrounder.workflow.GPT4oMini", lambda settings: Identifier())
+    assert identify_research_subject(Settings(_env_file=None), "Create a backgrounder", []) is None
+
+
+def test_subject_identification_surfaces_repeated_empty_response(monkeypatch):
+    class Identifier:
+        def structured(self, instructions, prompt, model_type):
+            return IdentifiedSubject(subject=" ")
+
+    monkeypatch.setattr("backgrounder.workflow.GPT4oMini", lambda settings: Identifier())
+    with pytest.raises(ValueError, match="empty subject"):
+        identify_research_subject(Settings(_env_file=None), "Create a backgrounder", [])
 
 
 def test_workflow_researches_gaps_and_exports_evidence(monkeypatch):
