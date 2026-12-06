@@ -118,6 +118,31 @@ def _http_get(url: str, timeout: float) -> httpx.Response:
     return response
 
 
+def retrieval_failure_reason(error: str | None) -> str:
+    if not error:
+        return "No readable passages were extracted."
+    status = re.match(r"Source returned HTTP (\d{3})\.$", error)
+    if status:
+        return f"Source returned HTTP {status.group(1)}."
+    status = re.match(r"Could not verify robots.txt access policy: HTTP (\d{3})\.$", error)
+    if status:
+        return f"Could not verify robots.txt access policy: HTTP {status.group(1)}."
+    safe_messages = {
+        "Retrieval disallowed by the website's robots.txt policy.",
+        "No readable page text extracted.",
+        "PDF exceeds the 20 MB extraction limit.",
+        "PDF requires a password.",
+        "PDF could not be extracted.",
+        "No readable PDF text found; scanned pages require OCR.",
+        "Retrieved page has an invalid URL.",
+        "Could not verify robots.txt access policy: network or TLS error.",
+        "Could not verify robots.txt access policy: TLS certificate validation failed.",
+        "Could not verify robots.txt access policy: DNS resolution failed.",
+        "Page is an access challenge, not readable source content.",
+    }
+    return error if error in safe_messages else "Source retrieval or extraction failed."
+
+
 class SourceRetriever:
     def __init__(self, settings: Settings):
         self._timeout = settings.request_timeout_seconds
@@ -130,10 +155,23 @@ class SourceRetriever:
         try:
             allowed = self._allowed_by_robots(str(result.url))
         except httpx.HTTPError as error:
-            message = f"Could not verify robots.txt access policy: {error}"
+            if isinstance(error, httpx.HTTPStatusError):
+                message = (
+                    f"Could not verify robots.txt access policy: HTTP {error.response.status_code}."
+                )
+            elif "certificate_verify_failed" in str(error).lower():
+                message = (
+                    "Could not verify robots.txt access policy: TLS certificate validation failed."
+                )
+            elif any(
+                item in str(error).lower()
+                for item in ("getaddrinfo", "no address associated", "name or service not known")
+            ):
+                message = "Could not verify robots.txt access policy: DNS resolution failed."
+            else:
+                message = "Could not verify robots.txt access policy: network or TLS error."
             logger.info(
-                "Source retrieval stopped because access policy was unavailable",
-                extra={"url": str(result.url), "error": message},
+                "Source retrieval stopped for %s: %s", urlparse(str(result.url)).hostname, message
             )
             return SourceDocument(id=result.id, result=result, retrieval_error=message)
         if not allowed:
@@ -156,21 +194,19 @@ class SourceRetriever:
         except httpx.HTTPStatusError as http_error:
             message = f"Source returned HTTP {http_error.response.status_code}."
             logger.info(
-                "Source retrieval rejected",
-                extra={"url": str(result.url), "error": message},
+                "Source retrieval rejected by %s: HTTP %s",
+                urlparse(str(result.url)).hostname,
+                http_error.response.status_code,
             )
             return SourceDocument(id=result.id, result=result, retrieval_error=message)
-        except httpx.TransportError as http_error:
+        except httpx.TransportError:
             try:
                 html, retrieved_url = self._retrieve_with_browser(str(result.url))
-            except PlaywrightError as browser_error:
-                message = (
-                    f"HTTP retrieval failed: {http_error}; "
-                    f"browser retrieval failed: {browser_error}"
-                )
+            except PlaywrightError:
+                message = "Source retrieval or extraction failed."
                 logger.info(
-                    "Source retrieval failed",
-                    extra={"url": str(result.url), "error": message},
+                    "Source retrieval failed for %s: network or browser error",
+                    urlparse(str(result.url)).hostname,
                 )
                 return SourceDocument(id=result.id, result=result, retrieval_error=message)
 
@@ -191,6 +227,17 @@ class SourceRetriever:
                 self._cache[cache_key] = source
             return source
         soup = BeautifulSoup(html, "html.parser")
+        title = soup.title.get_text(" ", strip=True).casefold() if soup.title else ""
+        if title in {
+            "checking your browser...",
+            "just a moment...",
+            "attention required! | cloudflare",
+        }:
+            return SourceDocument(
+                id=result.id,
+                result=result,
+                retrieval_error="Page is an access challenge, not readable source content.",
+            )
 
         extracted = trafilatura.bare_extraction(
             html,

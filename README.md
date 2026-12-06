@@ -47,6 +47,52 @@ events. If the assignment is unclear, the app may ask a question before starting
 If a draft cannot be completed, the app may save an incomplete research packet instead.
 This packet is not an approved backgrounder.
 
+## Agent workflow architecture
+
+The app uses GPT-4o-mini for the research and editorial roles, coordinated by a LangGraph
+workflow. These are roles in a workflow, not separate people or independent fact-checkers.
+
+```mermaid
+flowchart TD
+    User["User: subject, assignment and follow-ups"] --> Chat["Streamlit chat"]
+    Store["Chat history and per-chat memory<br/>(Supabase if configured)"] <--> Chat
+    Chat --> Clarify["Clarification check using conversation context"]
+    Clarify -->|Needs clarification| User
+    Clarify -->|Ready to research| Spec["Understand assignment and build research plan"]
+
+    subgraph Research["LangGraph research workflow"]
+        Spec --> Search["Discover sources<br/>OpenAI web search, then provider fallbacks"]
+        Search --> Retrieve["Retrieve and extract source passages<br/>respect robots.txt"]
+        Retrieve --> Claims["Extract claims and assess support against passages"]
+        Claims --> Gaps["Identify gaps and run targeted follow-up searches"]
+        Gaps --> Reassess["Reassess remaining gaps"]
+        Reassess --> Compare["Propose and screen potential source conflicts"]
+        Compare --> Outline["Plan editorial outline"]
+        Outline --> Draft["Specialist sections and coordinator summary"]
+        Draft --> Review["Editorial review"]
+        Review -->|Revise, within limits| Draft
+        Review -->|Pass| Coverage["Assess assignment coverage"]
+        Coverage -->|Revise, within limits| Draft
+    end
+
+    Coverage -->|Finished| Result["Source-linked draft, limitations and editor checks"]
+    Review -->|Unresolved issues| Incomplete["Incomplete research packet"]
+    Compare -.->|Review hand-off failure| Incomplete
+    Outline -.->|Invalid evidence links| Incomplete
+    Draft -.->|Drafting or review hand-off failure| Incomplete
+    Retrieve -.->|No usable sources| Error["Explicit research error"]
+    Result --> Chat
+    Incomplete --> Chat
+    Error --> Chat
+    Result --> Memory["Update this chat's memory"]
+    Memory --> Store
+    Result --> Word["Word download"]
+```
+
+Retrieved passages and claim links support the draft and review stages; chat memory provides
+context but is not evidence. Search and retrieval are bounded, and inaccessible sources or
+remaining gaps can limit the result. A human editor must verify the output.
+
 ## Important
 
 AI-generated research can be incomplete or incorrect. Always check the original sources,

@@ -19,6 +19,7 @@ from backgrounder.models import (
     Passage,
     ResearchPlan,
     ResearchSpecification,
+    RetrievalIssue,
     SearchResult,
     SourceDocument,
 )
@@ -26,6 +27,8 @@ from backgrounder.workflow import (
     ClaimExtraction,
     ClaimExtractionResult,
     ClarificationCheck,
+    ConflictAssessment,
+    ConflictAssessmentResult,
     CoverageAssessment,
     CoverageReview,
     CrossSourceConflict,
@@ -37,6 +40,7 @@ from backgrounder.workflow import (
     EditorialReview,
     OutlineSection,
     QuoteSelection,
+    ResearchDraftError,
     ResearchGaps,
     ResearchWorkflow,
     VerificationAssessment,
@@ -146,6 +150,18 @@ class FakeLLM:
                         claim_numbers=list(range(1, self.claim_count + 1)),
                         follow_up="Check the original records.",
                     )
+                ]
+            )
+        if model_type is ConflictAssessmentResult:
+            return ConflictAssessmentResult(
+                assessments=[
+                    ConflictAssessment(
+                        conflict_number=candidate["number"],
+                        incompatible_as_stated=True,
+                        description_supported=True,
+                        note="Claims require further review.",
+                    )
+                    for candidate in ast.literal_eval(prompt)
                 ]
             )
         if model_type is DraftSection:
@@ -286,12 +302,17 @@ def test_workflow_researches_gaps_and_exports_evidence(monkeypatch):
     assert "Check the original records." in content
 
 
-def test_workflow_rejects_unlinked_draft(monkeypatch):
-    workflow, _ = setup_workflow(monkeypatch, missing_summary=True)
+def test_invalid_summary_uses_reviewed_section_openings(monkeypatch):
+    workflow, llm = setup_workflow(monkeypatch, missing_summary=True)
     run = workflow.run("Example", "Explain")
-    assert run.backgrounder is None
-    assert "unassigned claims" in run.draft_failure
-    assert run.sources and run.claims and run.research_gaps
+    assert run.backgrounder is not None
+    assert run.backgrounder.executive_summary == run.backgrounder.sections[0].paragraphs[0].text
+    assert run.backgrounder.executive_summary_claim_ids == run.backgrounder.sections[0].claim_ids
+    assert any("section openings" in item for item in run.backgrounder.limitations)
+    assert llm.review_calls == 1
+    assert source_numbers_for_claims(
+        run.backgrounder.executive_summary_claim_ids, run.claims, run.sources
+    )
 
 
 def test_citation_requires_real_passage():
@@ -620,6 +641,119 @@ def test_claim_numeric_check_does_not_accept_a_different_amount(monkeypatch):
     assert "51" in assessed.verification_note
 
 
+def test_conflict_screen_discards_compatible_claims(monkeypatch):
+    workflow, llm = setup_workflow(monkeypatch)
+    sources = [make_source(number) for number in range(1, 5)]
+    statements = [
+        "Revenue in fiscal 2024 was $51.4 billion.",
+        "Revenue in fiscal 2025 was $46.3 billion.",
+        "Revenue in fiscal 2024 was about $51 billion.",
+        "Revenue in fiscal 2024 was $60 billion.",
+    ]
+    claims = []
+    for source, statement in zip(sources, statements, strict=True):
+        source.passages[0].text = statement
+        claims.append(
+            Claim(
+                statement=statement,
+                claim_type="fact",
+                verification_status="supported",
+                evidence_passage_ids=[source.passages[0].id],
+            )
+        )
+
+    def structured(_instructions, prompt, model_type):
+        if model_type is CrossSourceReview:
+            return CrossSourceReview(
+                potential_conflicts=[
+                    CrossSourceConflict(
+                        description="Different years", claim_numbers=[1, 2], follow_up="Check"
+                    ),
+                    CrossSourceConflict(
+                        description="Different rounding", claim_numbers=[1, 3], follow_up="Check"
+                    ),
+                    CrossSourceConflict(
+                        description="Same period differs", claim_numbers=[1, 4], follow_up="Check"
+                    ),
+                ]
+            )
+        assert model_type is ConflictAssessmentResult
+        assert "claims_and_sources" in prompt
+        return ConflictAssessmentResult(
+            assessments=[
+                ConflictAssessment(
+                    conflict_number=number,
+                    incompatible_as_stated=number == 3,
+                    description_supported=number == 3,
+                    note="Checked comparability.",
+                )
+                for number in range(1, 4)
+            ]
+        )
+
+    monkeypatch.setattr(llm, "structured", structured)
+    result = workflow._compare_sources(
+        {"assignment": "Revenue", "claims": claims, "sources": sources}
+    )
+    assert [item.description for item in result["potential_conflicts"]] == ["Same period differs"]
+    assert result["potential_conflicts"][0].claim_ids == [claims[0].id, claims[3].id]
+
+
+@pytest.mark.parametrize("eventually_valid", [True, False])
+def test_conflict_screen_retries_invalid_assessments(monkeypatch, eventually_valid):
+    workflow, llm = setup_workflow(monkeypatch)
+    sources = [make_source(1), make_source(2)]
+    claims = [
+        Claim(
+            statement=source.passages[0].text,
+            claim_type="fact",
+            verification_status="supported",
+            evidence_passage_ids=[source.passages[0].id],
+        )
+        for source in sources
+    ]
+    calls = []
+
+    def structured(_instructions, _prompt, model_type):
+        if model_type is CrossSourceReview:
+            return CrossSourceReview(
+                potential_conflicts=[
+                    CrossSourceConflict(
+                        description="Accounts differ", claim_numbers=[1, 2], follow_up="Check"
+                    )
+                ]
+            )
+        calls.append(1)
+        number = 1 if eventually_valid and len(calls) == 2 else 2
+        return ConflictAssessmentResult(
+            assessments=[
+                ConflictAssessment(
+                    conflict_number=number,
+                    incompatible_as_stated=True,
+                    description_supported=False,
+                    note="Description is unsupported.",
+                )
+            ]
+        )
+
+    monkeypatch.setattr(llm, "structured", structured)
+    state = {"assignment": "Events", "claims": claims, "sources": sources}
+    if eventually_valid:
+        assert workflow._compare_sources(state)["potential_conflicts"] == []
+    else:
+        with pytest.raises(ResearchDraftError, match="exactly one assessment"):
+            workflow._compare_sources(state)
+    assert len(calls) == 2
+
+
+def test_no_usable_sources_reports_safe_reasons(monkeypatch):
+    workflow, llm = setup_workflow(monkeypatch)
+    issue = RetrievalIssue(hostname="example.com", reason="Source returned HTTP 403.")
+    monkeypatch.setattr(workflow, "_retrieve_candidates", lambda *_args: ([], [], 1, [issue]))
+    with pytest.raises(RuntimeError, match=r"example\.com: Source returned HTTP 403"):
+        workflow._retrieve_sources({"search_results": [llm.sources[0].result]})
+
+
 def test_quote_segments_preserve_company_abbreviation_and_revenue_context():
     text = (
         "Fiscal 2024 Income Statement Review. Revenues for NIKE, Inc. were $51.4 billion "
@@ -686,13 +820,16 @@ def test_retrieval_replaces_failed_sources_with_bounded_candidates(monkeypatch):
     sources[1].passages = []
     workflow._retriever = FakeRetriever(sources)
 
-    usable, attempted, failures = workflow._retrieve_candidates(
+    sources[0].retrieval_error = "Source returned HTTP 403."
+    usable, attempted, failures, unavailable = workflow._retrieve_candidates(
         [source.result for source in sources], 2, []
     )
 
     assert [source.id for source in usable] == [sources[2].id, sources[3].id]
     assert len(attempted) == 4
     assert failures == 2
+    assert unavailable[0].reason == "Source returned HTTP 403."
+    assert unavailable[0].hostname == "example1.com"
     assert str(sources[4].result.url) not in attempted
 
 
@@ -703,13 +840,14 @@ def test_retrieval_skips_sources_that_redirect_to_existing_source(monkeypatch):
     duplicate.result.canonical_url = existing.result.url
     workflow._retriever = FakeRetriever([duplicate, replacement])
 
-    usable, attempted, failures = workflow._retrieve_candidates(
+    usable, attempted, failures, unavailable = workflow._retrieve_candidates(
         [original_result, replacement.result], 1, [existing]
     )
 
     assert [source.id for source in usable] == [replacement.id]
     assert len(attempted) == 2
     assert failures == 0
+    assert not unavailable
 
 
 def test_reviewer_receives_only_each_paragraphs_linked_evidence(monkeypatch):

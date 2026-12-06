@@ -22,6 +22,7 @@ from backgrounder.models import (
 from backgrounder.workflow import clarification_question, run_research
 
 logging.basicConfig(level=logging.INFO)
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 STAGES = {
     "understand_assignment": "Understanding assignment",
@@ -169,6 +170,11 @@ def render_research_review(run: ResearchRun) -> None:
     with st.expander(f"Research plan ({len(run.plan.research_questions)} questions)"):
         for question in run.plan.research_questions:
             st.write(f"- {question}")
+
+    if run.unavailable_sources:
+        with st.expander(f"Unavailable sources ({len(run.unavailable_sources)})"):
+            for issue in run.unavailable_sources:
+                st.text(f"{issue.hostname}: {issue.reason}")
 
     with st.expander(f"Sources and extracted evidence ({len(run.sources)})"):
         for index, source in enumerate(run.sources, start=1):
@@ -401,10 +407,9 @@ output_format = st.selectbox(
     help="Choose the intended format for this request. All results require editorial review.",
     disabled=pending_research is not None,
 )
-st.caption(FORMAT_DESCRIPTIONS[output_format])
-with st.expander("Which backgrounder type should I choose?"):
-    for kind, description in FORMAT_DESCRIPTIONS.items():
-        st.markdown(f"**{kind.value}** — {description}")
+st.caption("Which backgrounder type should I choose?")
+for kind, description in FORMAT_DESCRIPTIONS.items():
+    st.markdown(f"**{kind.value}** — {description}")
 with st.expander("Research settings (optional)"):
     geography = st.text_input(
         "Geography (optional)",

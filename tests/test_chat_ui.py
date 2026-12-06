@@ -16,6 +16,7 @@ from backgrounder.models import (
     ResearchPlan,
     ResearchRun,
     ResearchSpecification,
+    RetrievalIssue,
     SearchResult,
     SourceDocument,
 )
@@ -38,10 +39,13 @@ def test_new_chat_shows_simple_assignment_form(monkeypatch):
     assert app.selectbox[0].value == BackgrounderFormat.EDITORIAL
     assert app.chat_input[0].disabled
     assert any(item.label == "Research settings (optional)" for item in app.expander)
-    assert any(item.label == "Which backgrounder type should I choose?" for item in app.expander)
-    assert any("detailed reporting context" in item.value for item in app.caption)
+    assert any("Which backgrounder type should I choose?" in item.value for item in app.caption)
+    assert any("detailed reporting context" in item.value for item in app.markdown)
+    assert any("press-kit overview" in item.value for item in app.markdown)
+    assert any("quick reference" in item.value for item in app.markdown)
+    assert any("chronological order" in item.value for item in app.markdown)
     app.selectbox[0].set_value(BackgrounderFormat.TIMELINE).run()
-    assert any("chronological order" in item.value for item in app.caption)
+    assert app.selectbox[0].value == BackgrounderFormat.TIMELINE
     app.text_input[0].set_value("Nike").run()
     assert not app.chat_input[0].disabled
 
@@ -185,6 +189,9 @@ def test_saved_research_is_reopened_with_paragraph_evidence(monkeypatch):
         plan=ResearchPlan(research_questions=["What happened?"], search_queries=["example"]),
         sources=[source],
         claims=[claim],
+        unavailable_sources=[
+            RetrievalIssue(hostname="blocked.example", reason="Source returned HTTP 403.")
+        ],
         backgrounder=Backgrounder(
             title="Research",
             subject="Example",
@@ -202,6 +209,8 @@ def test_saved_research_is_reopened_with_paragraph_evidence(monkeypatch):
             ],
         ),
     )
+    old_snapshot = run.model_dump(mode="json", exclude={"unavailable_sources"})
+    assert ResearchRun.model_validate(old_snapshot).unavailable_sources == []
     store.add_message(
         chat.id,
         "assistant",
@@ -217,6 +226,8 @@ def test_saved_research_is_reopened_with_paragraph_evidence(monkeypatch):
     assert not app.exception
     assert any(box.label == "Research history" for box in app.selectbox)
     assert any(item.label == "Evidence by paragraph" for item in app.expander)
+    assert any(item.label == "Unavailable sources (1)" for item in app.expander)
+    assert "blocked.example: Source returned HTTP 403." in [element.value for element in app.text]
     assert "Evidence beyond the preview." in [element.value for element in app.text]
 
     next(button for button in app.button if button.label == "Other").click().run()

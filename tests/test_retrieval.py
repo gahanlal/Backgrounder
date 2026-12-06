@@ -1,7 +1,9 @@
+import logging
 from types import SimpleNamespace
 
 import httpx
 import pymupdf
+import pytest
 
 from backgrounder.config import Settings
 from backgrounder.models import SearchResult
@@ -30,6 +32,79 @@ def test_retriever_does_not_fetch_disallowed_source(monkeypatch) -> None:
     assert source.id == result.id
     assert source.passages == []
     assert source.retrieval_error == "Retrieval disallowed by the website's robots.txt policy."
+
+
+def test_http_rejection_reports_status_and_host_without_query(monkeypatch, caplog):
+    retriever = SourceRetriever(Settings(_env_file=None))
+    monkeypatch.setattr(retriever, "_allowed_by_robots", lambda _url: True)
+    monkeypatch.setattr(
+        "backgrounder.retrieval.httpx.get",
+        lambda url, **kwargs: httpx.Response(403, request=httpx.Request("GET", url)),
+    )
+    result = SearchResult(
+        title="Example",
+        url="https://example.com/report?token=private-value",
+        provider="test",
+        query="example",
+    )
+    with caplog.at_level(logging.INFO, logger="backgrounder.retrieval"):
+        source = retriever.retrieve(result)
+    assert source.retrieval_error == "Source returned HTTP 403."
+    assert "example.com" in caplog.text
+    assert "HTTP 403" in caplog.text
+    assert "private-value" not in caplog.text
+
+
+def test_unavailable_robots_policy_reports_http_status(monkeypatch):
+    retriever = SourceRetriever(Settings(_env_file=None))
+    monkeypatch.setattr(
+        "backgrounder.retrieval.httpx.get",
+        lambda url, **kwargs: httpx.Response(403, request=httpx.Request("GET", url)),
+    )
+    result = SearchResult(
+        title="Example", url="https://example.com/report", provider="test", query="example"
+    )
+    source = retriever.retrieve(result)
+    assert source.retrieval_error == "Could not verify robots.txt access policy: HTTP 403."
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        ("[SSL: CERTIFICATE_VERIFY_FAILED] hostname mismatch", "TLS certificate validation failed"),
+        ("[Errno 11001] getaddrinfo failed", "DNS resolution failed"),
+    ],
+)
+def test_robots_connection_errors_report_safe_category(monkeypatch, error, reason):
+    retriever = SourceRetriever(Settings(_env_file=None))
+
+    def fail(_url):
+        raise httpx.ConnectError(error + " private-query-value")
+
+    monkeypatch.setattr(retriever, "_allowed_by_robots", fail)
+    result = SearchResult(
+        title="Example", url="https://example.com/report", provider="test", query="example"
+    )
+    source = retriever.retrieve(result)
+    assert reason in source.retrieval_error
+    assert "private-query-value" not in source.retrieval_error
+
+
+def test_access_challenge_is_not_used_as_evidence(monkeypatch):
+    retriever = SourceRetriever(Settings(_env_file=None))
+    monkeypatch.setattr(retriever, "_allowed_by_robots", lambda _url: True)
+    response = httpx.Response(
+        200,
+        text="<html><title>Checking your browser...</title><p>Please wait.</p></html>",
+        request=httpx.Request("GET", "https://example.com/report"),
+    )
+    monkeypatch.setattr("backgrounder.retrieval.httpx.get", lambda *args, **kwargs: response)
+    result = SearchResult(
+        title="Example", url="https://example.com/report", provider="test", query="example"
+    )
+    source = retriever.retrieve(result)
+    assert not source.passages
+    assert source.retrieval_error == "Page is an access challenge, not readable source content."
 
 
 def test_retriever_cites_actual_page_not_its_claimed_canonical_url(monkeypatch) -> None:

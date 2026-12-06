@@ -107,6 +107,11 @@ class SourceDocument(StrictModel):
     retrieval_error: str | None = None
 
 
+class RetrievalIssue(StrictModel):
+    hostname: str
+    reason: str
+
+
 class EvidenceQuote(StrictModel):
     passage_id: UUID
     text: str = Field(min_length=1)
@@ -175,6 +180,7 @@ class ResearchRun(StrictModel):
     draft_failure: str | None = None
     review_issues: list[str] = Field(default_factory=list)
     research_warnings: list[str] = Field(default_factory=list)
+    unavailable_sources: list[RetrievalIssue] = Field(default_factory=list)
     potential_conflicts: list[PotentialConflict] = Field(default_factory=list)
     question_coverage: list[QuestionCoverage] = Field(default_factory=list)
     output_format: BackgrounderFormat = BackgrounderFormat.EDITORIAL
